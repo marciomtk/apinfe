@@ -242,6 +242,7 @@ export async function criarTenant(trx: Trx, d: TenantEntrada, tipoUsuario: 'mast
     .execute();
   // Contas financeiras (conta padrão, caixa e cofre) e formas de pagamento padrão
   await sql`select criar_financeiro_padrao(${t.id}::uuid)`.execute(trx);
+  await sql`select criar_contas_padrao(${t.id}::uuid)`.execute(trx);
   // Plano de contas (categorias financeiras) padrão
   await sql`select criar_categorias_padrao(${t.id}::uuid)`.execute(trx);
   await sql`select criar_categorias_caixa(${t.id}::uuid)`.execute(trx);

@@ -26,7 +26,7 @@ import { arquivosRotas } from './modulos/erp/arquivos.js';
 import { logsErpRotas } from './modulos/erp/logs.js';
 import { importacoesRotas } from './modulos/erp/importacoes.js';
 import { iaPlataformaRotas } from './modulos/plataforma/ia/rotas.js';
-import { categoriasRotas, centrosRotas, contasFinanceirasRotas, financeiroRotas, formasPagamentoRotas, lancamentosRotas } from './modulos/erp/financeiro/rotas.js';
+import { categoriasRotas, centrosRotas, contasFinanceirasRotas, contasPadraoRotas, financeiroRotas, formasPagamentoRotas, lancamentosRotas } from './modulos/erp/financeiro/rotas.js';
 import { caixaRotas } from './modulos/erp/caixa/rotas.js';
 import { ordensServicoRotas } from './modulos/erp/ordensServico/rotas.js';
 import { notificacoesRotas } from './modulos/erp/notificacoes.js';
@@ -89,6 +89,7 @@ export function criarApp(opcoes: { rotasFiscais?: Router } = {}) {
   erp.use('/tabelas-fiscais', tabelasFiscaisErpRotas);
   erp.use('/contas-financeiras', contasFinanceirasRotas);
   erp.use('/formas-pagamento', formasPagamentoRotas);
+  erp.use('/contas-padrao', contasPadraoRotas);
   erp.use('/categorias-financeiras', categoriasRotas);
   erp.use('/centros-custo', centrosRotas);
   erp.use('/lancamentos', lancamentosRotas);

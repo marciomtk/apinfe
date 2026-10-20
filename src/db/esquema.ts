@@ -642,6 +642,12 @@ export interface DocumentosImportadosTabela extends ColunasTenant {
   enviadoPorNome: Generated<string>;
 }
 
+/** Conta padrão de cada operação automática (migração 0045) */
+export interface ContasPadraoTabela extends ColunasTenant {
+  operacao: 'recebimentos' | 'pagamentos' | 'suprimento' | 'sangria';
+  contaId: string | null;
+}
+
 /** Ordem de serviço: colunas com regra/busca; o resto da OS em `dados` (migração 0044) */
 export interface OrdensServicoTabela extends ColunasTenant {
   numero: number;
@@ -688,6 +694,7 @@ export interface Banco {
   contaCaixaUsuarios: ContaCaixaUsuariosTabela;
   caixaSessoes: CaixaSessoesTabela;
   ordensServico: OrdensServicoTabela;
+  contasPadrao: ContasPadraoTabela;
   caixaMovimentos: CaixaMovimentosTabela;
   transferencias: TransferenciasTabela;
   usuariosPlataforma: UsuariosPlataformaTabela;

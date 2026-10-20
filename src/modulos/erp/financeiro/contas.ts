@@ -1,3 +1,4 @@
+import { operacoesDaConta, sincronizarRecebimentos } from './contasPadrao.js';
 import { z } from 'zod';
 import { sql } from 'kysely';
 import type { Trx } from '../../../db/contexto.js';
@@ -201,6 +202,8 @@ const caixaAberto = async (trx: Trx, contaId: string) =>
 async function tornarPadrao(trx: Trx, id: string) {
   await trx.updateTable('contasFinanceiras').set({ padrao: false }).where('padrao', '=', true).where('id', '<>', id).execute();
   await trx.updateTable('contasFinanceiras').set({ padrao: true }).where('id', '=', id).execute();
+  // A conta padrão é a conta de recebimentos (tela Contas padrão)
+  await sincronizarRecebimentos(trx, id);
 }
 
 export async function criarConta(trx: Trx, d: ContaEntrada) {
@@ -249,6 +252,9 @@ export async function excluirConta(trx: Trx, id: string) {
   if (atual.padrao) throw requisicaoInvalida('A conta padrão não pode ser excluída. Marque outra conta como padrão antes.');
   if (await trx.selectFrom('caixaSessoes').select('id').where('contaId', '=', id).executeTakeFirst())
     throw conflito('Este caixa já teve aberturas. Para não usá-lo mais, inative a conta.');
+  const operacoes = await operacoesDaConta(trx, id);
+  if (operacoes.length)
+    throw conflito(`Esta conta é a conta padrão de: ${operacoes.join(', ')}. Troque em Financeiro → Contas padrão antes de excluir.`);
   const formas = await trx.selectFrom('formasPagamento').select('nome').where('contaFinanceiraId', '=', id).execute();
   if (formas.length)
     throw conflito(`Esta conta recebe as formas de pagamento: ${formas.map((f) => f.nome).join(', ')}. Troque a conta delas antes de excluir.`);

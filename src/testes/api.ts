@@ -1304,6 +1304,42 @@ try {
     await chamar('DELETE', `/usuarios/${criado.corpo.usuario.id}`, tokA);
   });
 
+  await passo('ERP: contas padrão por operação (recebimentos = conta padrão, caixa usa as da tela, exclusão protegida)', async () => {
+    type Padroes = Record<'recebimentos' | 'pagamentos' | 'suprimento' | 'sangria', string | null>;
+    type C = { id: string; nome: string; sistema: string; padrao: boolean };
+    const contasB = (await chamar('GET', '/contas-financeiras', tokB)).corpo as C[];
+    const cofreB = contasB.find((c) => c.sistema === 'cofre')!.id;
+    // Empresa nova: tudo no Cofre (que é a conta padrão)
+    const ini = (await chamar('GET', '/contas-padrao', tokB)).corpo as Padroes;
+    assert.deepEqual(ini, { recebimentos: cofreB, pagamentos: cofreB, suprimento: cofreB, sangria: cofreB });
+    const banco = await chamar('POST', '/contas-financeiras', tokB, { tipo: 'corrente', nome: 'Banco B', banco: 'Itaú', agencia: '1', conta: '9', modalidade: 'PJ', inicio: '2026-01-01' });
+    assert.equal(banco.status, 201, JSON.stringify(banco.corpo));
+    const gaveta = contasB.find((c) => c.sistema === 'caixa')!.id;
+    assert.equal((await chamar('PUT', '/contas-padrao', tokB, { sangria: gaveta })).status, 400, 'caixinha não serve');
+    const salvo = await chamar('PUT', '/contas-padrao', tokB, { recebimentos: banco.corpo.id, sangria: banco.corpo.id });
+    assert.equal(salvo.status, 200, JSON.stringify(salvo.corpo));
+    assert.deepEqual(salvo.corpo, { recebimentos: banco.corpo.id, pagamentos: cofreB, suprimento: cofreB, sangria: banco.corpo.id });
+    assert.equal(((await chamar('GET', '/contas-financeiras', tokB)).corpo as C[]).find((c) => c.padrao)!.id, banco.corpo.id, 'recebimentos vira a conta padrão');
+    // Marcar outra conta como padrão na lista também muda a de recebimentos
+    assert.equal((await chamar('POST', `/contas-financeiras/${cofreB}/padrao`, tokB)).status, 200);
+    assert.equal(((await chamar('GET', '/contas-padrao', tokB)).corpo as Padroes).recebimentos, cofreB);
+    // Conta em uso numa operação não se exclui
+    const exc = await chamar('DELETE', `/contas-financeiras/${banco.corpo.id}`, tokB);
+    assert.equal(exc.status, 409);
+    assert.match(exc.corpo.erro, /sangria/);
+    // Sangria sem conta informada vai para a conta da tela (o banco)
+    const abre = await chamar('POST', '/caixa/abrir', tokB, { contaId: gaveta, valor: 0 });
+    assert.equal(abre.status, 201, JSON.stringify(abre.corpo));
+    const sup = await chamar('POST', `/caixa/sessoes/${abre.corpo.id}/suprimento`, tokB, { valor: 30, observacao: '' });
+    assert.equal(sup.status, 200, JSON.stringify(sup.corpo));
+    const sg = await chamar('POST', `/caixa/sessoes/${abre.corpo.id}/sangria`, tokB, { valor: 10, observacao: '' });
+    assert.equal(sg.status, 200, JSON.stringify(sg.corpo));
+    const transf = (await chamar('GET', '/financeiro/transferencias', tokB)).corpo as { contaOrigemId: string; contaDestinoId: string; valor: number }[];
+    assert.ok(transf.some((t) => t.contaOrigemId === cofreB && t.valor === 30), 'suprimento sai do Cofre');
+    assert.ok(transf.some((t) => t.contaDestinoId === banco.corpo.id && t.valor === 10), 'sangria vai para o banco');
+    assert.equal((await chamar('POST', `/caixa/sessoes/${abre.corpo.id}/fechar`, tokB, { conferido: 20 })).status, 200);
+  });
+
   await passo('ERP: ordens de serviço na API (número da empresa, dados completos, importação do navegador, isolamento)', async () => {
     type Os = { id: string; numero: number; situacao: string; clienteId: string; dataInicio: string; servicos: { descricao: string }[]; observacoes: string };
     const nova = (extra: Record<string, unknown> = {}) => ({

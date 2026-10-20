@@ -5,6 +5,7 @@ import type { GrupoMovCaixa, TipoMovCaixa } from '../../../db/esquema.js';
 import { conflito, naoEncontrado, requisicaoInvalida, semPermissao } from '../../../core/erros.js';
 import { zTexto, zUuid } from '../../../core/http.js';
 import { excluirLancamentos, salvarLancamento, zLancamento } from '../financeiro/lancamentos.js';
+import { contaDaOperacao } from '../financeiro/contasPadrao.js';
 
 /*
  * Frente de caixa. Um caixa é uma conta caixinha marcada como caixa (contas_financeiras.frente_caixa).
@@ -387,7 +388,8 @@ async function movGaveta(
   return m.id;
 }
 
-const idCofre = async (trx: Trx) => (await trx.selectFrom('contasFinanceiras').select('id').where('sistema', '=', 'cofre').executeTakeFirst())?.id ?? null;
+/** Conta do suprimento/sangria (Financeiro → Contas padrão; sem escolha: o Cofre) */
+const contaDoCaixa = (trx: Trx, tipo: 'suprimento' | 'sangria') => contaDaOperacao(trx, tipo);
 
 export async function abrirCaixa(trx: Trx, d: z.infer<typeof zAbrir>, u: UsuarioCaixa) {
   const conta = await contaCaixa(trx, d.contaId);
@@ -399,9 +401,9 @@ export async function abrirCaixa(trx: Trx, d: z.infer<typeof zAbrir>, u: Usuario
   const s = await trx.insertInto('caixaSessoes').values({ contaId: conta.id, abertaPor: u.id, valorInicial: anterior }).returning('id').executeTakeFirstOrThrow();
   // O movimento de abertura guarda o valor contado na gaveta; o saldo inicial (resumo) é o último fechamento
   await inserirMov(trx, { sessaoId: s.id, tipo: 'abertura', descricao: 'Abertura de caixa', valor: d.valor });
-  // Gaveta diferente do último fechamento: suprimento (a mais) ou sangria (a menos), com o cofre
+  // Gaveta diferente do último fechamento: suprimento (a mais) ou sangria (a menos), com a conta das Contas padrão (Cofre)
   const diferenca = r2(d.valor - anterior);
-  const cofre = await idCofre(trx);
+  const cofre = await contaDoCaixa(trx, diferenca > 0 ? 'suprimento' : 'sangria');
   const sessao = { id: s.id, contaId: conta.id };
   if (diferenca > 0) await movGaveta(trx, sessao, 'suprimento', diferenca, cofre, 'Suprimento automático na abertura');
   if (diferenca < 0) await movGaveta(trx, sessao, 'sangria', -diferenca, cofre, 'Sangria automática na abertura');
@@ -410,7 +412,7 @@ export async function abrirCaixa(trx: Trx, d: z.infer<typeof zAbrir>, u: Usuario
 
 export async function suprimento(trx: Trx, sessaoId: string, d: z.infer<typeof zMovimentoGaveta>, u: UsuarioCaixa) {
   const s = await sessaoAberta(trx, sessaoId, u);
-  await movGaveta(trx, s, 'suprimento', d.valor, d.contaId ?? (await idCofre(trx)), d.observacao);
+  await movGaveta(trx, s, 'suprimento', d.valor, d.contaId ?? (await contaDoCaixa(trx, 'suprimento')), d.observacao);
   return obterSessao(trx, sessaoId);
 }
 
@@ -418,7 +420,7 @@ export async function sangria(trx: Trx, sessaoId: string, d: z.infer<typeof zMov
   const s = await sessaoAberta(trx, sessaoId, u);
   const atual = await obterSessao(trx, sessaoId);
   if (d.valor > atual.resumo.gaveta + 0.001) throw requisicaoInvalida(`O valor não pode ser maior que o saldo da gaveta (R$ ${atual.resumo.gaveta.toFixed(2).replace('.', ',')})`, { valor: 'Maior que o saldo da gaveta' });
-  await movGaveta(trx, s, 'sangria', d.valor, d.contaId ?? (await idCofre(trx)), d.observacao);
+  await movGaveta(trx, s, 'sangria', d.valor, d.contaId ?? (await contaDoCaixa(trx, 'sangria')), d.observacao);
   return obterSessao(trx, sessaoId);
 }
 
@@ -534,7 +536,7 @@ export async function fecharCaixa(trx: Trx, sessaoId: string, d: z.infer<typeof 
   // Dinheiro conferido além do que fica na gaveta: sai para o Cofre (sangria do fechamento)
   const movimentos: string[] = [];
   const retirada = r2(dinheiro.conferido - deixar);
-  if (retirada > 0) movimentos.push(await movGaveta(trx, sessao, 'sangria', retirada, await idCofre(trx), 'Retirada no fechamento do caixa'));
+  if (retirada > 0) movimentos.push(await movGaveta(trx, sessao, 'sangria', retirada, await contaDoCaixa(trx, 'sangria'), 'Retirada no fechamento do caixa'));
 
   await trx
     .updateTable('caixaSessoes')
@@ -602,7 +604,7 @@ async function recalcular(trx: Trx, lancamentoId: string) {
 /** Conta onde cai o pagamento: dinheiro na gaveta do caixa; as demais formas na conta da forma (ou na padrão) */
 async function contaDoPagamento(trx: Trx, forma: { meioNfe: string; contaFinanceiraId: string | null }, contaCaixa: string) {
   if (grupoDoMeio(forma.meioNfe) === 'dinheiro') return contaCaixa;
-  const conta = forma.contaFinanceiraId ?? (await trx.selectFrom('contasFinanceiras').select('id').where('padrao', '=', true).executeTakeFirst())?.id;
+  const conta = forma.contaFinanceiraId ?? (await contaDaOperacao(trx, 'recebimentos'));
   if (!conta) throw requisicaoInvalida('Defina a conta padrão em Financeiro → Contas financeiras');
   return conta;
 }

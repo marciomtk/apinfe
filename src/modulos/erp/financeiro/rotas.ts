@@ -2,6 +2,7 @@ import { Router, type Request } from 'express';
 import { noTenant, validar, zUuid } from '../../../core/http.js';
 import { alterarConta, criarConta, definirPadrao, excluirConta, listarContas, obterConta, zConta } from './contas.js';
 import { alterarForma, criarForma, excluirForma, listarFormas, MEIOS_NFE, zForma } from './formas.js';
+import { listarContasPadrao, salvarContasPadrao, zContasPadrao } from './contasPadrao.js';
 import { z } from 'zod';
 import { apagarArquivos } from '../arquivos.js';
 import { apagarAnexo } from '../../../core/r2.js';
@@ -22,6 +23,18 @@ import { excluirCentro, listarCentros, salvarCentro, zCentro } from './centros.j
 import { arquivosDosLancamentos, excluirLancamentos, listarLancamentos, obterLancamento, saldosAntes, salvarLancamento, type LancamentoEntrada, zFiltroLancamentos, zLancamento, zSaldos } from './lancamentos.js';
 
 /** /api/contas-financeiras — contas financeiras da empresa logada */
+/** /api/contas-padrao — conta de cada operação automática (recebimentos, pagamentos, suprimento, sangria) */
+export const contasPadraoRotas = Router();
+
+contasPadraoRotas.get('/', async (req, res) => {
+  res.json(await noTenant(req, listarContasPadrao));
+});
+
+contasPadraoRotas.put('/', async (req, res) => {
+  const d = validar(zContasPadrao, req.body);
+  res.json(await noTenant(req, (trx) => salvarContasPadrao(trx, d)));
+});
+
 export const contasFinanceirasRotas = Router();
 
 contasFinanceirasRotas.get('/', async (req, res) => {

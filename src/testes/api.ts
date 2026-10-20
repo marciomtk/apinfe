@@ -1338,6 +1338,12 @@ try {
     assert.equal(new Set(lista.map((x) => x.numero)).size, lista.length, 'sem número repetido');
     const o2 = nova();
     assert.equal(((await chamar('PUT', `/ordens-servico/${o2.id}`, tokA, o2)).corpo as Os).numero, 6, 'continua do maior número');
+    // Notificações: só o resumo (3 OS em aberto de R$ 80 cada; a em andamento não conta)
+    const notif = await chamar('GET', '/notificacoes', tokA);
+    assert.equal(notif.status, 200, JSON.stringify(notif.corpo));
+    assert.deepEqual(notif.corpo.osAbertas, { quantidade: 3, valor: 240, maisAntiga: '2026-10-20' });
+    assert.deepEqual(notif.corpo.caixasAbertos, [], 'nenhum caixa aberto há mais de 24 h');
+    assert.equal((await chamar('GET', '/notificacoes', tokB)).corpo.osAbertas, null, 'outra empresa não conta');
     // Outra empresa não vê nem altera
     assert.equal(((await chamar('GET', '/ordens-servico', tokB)).corpo as Os[]).length, 0);
     assert.equal((await chamar('DELETE', `/ordens-servico/${o1.id}`, tokB)).status, 404);

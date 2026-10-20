@@ -110,7 +110,7 @@ async function contaCaixa(trx: Trx, contaId: string) {
 }
 
 /** Pode abrir, operar e fechar este caixa? */
-async function podeOperar(trx: Trx, contaId: string, u: UsuarioCaixa) {
+export async function podeOperar(trx: Trx, contaId: string, u: UsuarioCaixa) {
   if (u.perfil === 'administrador') return true;
   const vinculos = await trx.selectFrom('contaCaixaUsuarios').select('usuarioId').where('contaId', '=', contaId).execute();
   return !vinculos.length || vinculos.some((v) => v.usuarioId === u.id);

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 /*
  * Teste de ponta a ponta da API: sobe o app numa porta livre e percorre os fluxos principais
  * (login, catálogo, tenants, e-mails, permissões do operador, "Esqueci minha senha", isolamento entre tenants).
@@ -1301,6 +1302,48 @@ try {
     const quebraAntiga = ((await chamar('GET', '/lancamentos', tokA)).corpo as { descricao: string; competencia: string }[]).filter((x) => x.descricao.startsWith('Quebra de caixa'));
     assert.ok(quebraAntiga.length > 0 && quebraAntiga.every((q) => q.competencia === diaAntigo), `quebra com a data do caixa: ${JSON.stringify(quebraAntiga)}`);
     await chamar('DELETE', `/usuarios/${criado.corpo.usuario.id}`, tokA);
+  });
+
+  await passo('ERP: ordens de serviço na API (número da empresa, dados completos, importação do navegador, isolamento)', async () => {
+    type Os = { id: string; numero: number; situacao: string; clienteId: string; dataInicio: string; servicos: { descricao: string }[]; observacoes: string };
+    const nova = (extra: Record<string, unknown> = {}) => ({
+      id: randomUUID(),
+      numero: 0,
+      situacao: 'aberta',
+      clienteId: pessoaA,
+      dataInicio: '2026-10-20',
+      dataConclusao: '',
+      servicos: [{ id: 'x', descricao: 'Troca de óleo', quantidade: 1, valorUnitario: 80 }],
+      produtos: [],
+      observacoes: 'Cliente aguarda',
+      ...extra,
+    });
+    const o1 = nova();
+    const c1 = await chamar('PUT', `/ordens-servico/${o1.id}`, tokA, o1);
+    assert.equal(c1.status, 200, JSON.stringify(c1.corpo));
+    assert.equal((c1.corpo as Os).numero, 1, 'a API gera o número');
+    assert.equal((c1.corpo as Os).servicos[0].descricao, 'Troca de óleo', 'itens guardados');
+    const alt = await chamar('PUT', `/ordens-servico/${o1.id}`, tokA, { ...c1.corpo, situacao: 'andamento', numero: 99 });
+    assert.equal((alt.corpo as Os).numero, 1, 'o número não muda');
+    assert.equal((alt.corpo as Os).situacao, 'andamento');
+    // Importação do navegador: mantém id e número; o que já existe é ignorado; a sequência segue do maior
+    const antigas = [nova({ numero: 5, observacoes: 'antiga 5' }), nova({ numero: 1, observacoes: 'número repetido' }), { ...c1.corpo }];
+    const imp = await chamar('POST', '/ordens-servico/importar', tokA, { ordens: antigas });
+    assert.equal(imp.status, 200, JSON.stringify(imp.corpo));
+    assert.equal(imp.corpo.importadas, 2);
+    const lista = (await chamar('GET', '/ordens-servico', tokA)).corpo as Os[];
+    assert.equal(lista.find((x) => x.observacoes === 'antiga 5')!.numero, 5, 'mantém o número');
+    const repetida = lista.find((x) => x.observacoes === 'número repetido')!.numero;
+    assert.ok(repetida !== 1 && repetida !== 5, 'número já usado ganha um novo');
+    assert.equal(new Set(lista.map((x) => x.numero)).size, lista.length, 'sem número repetido');
+    const o2 = nova();
+    assert.equal(((await chamar('PUT', `/ordens-servico/${o2.id}`, tokA, o2)).corpo as Os).numero, 6, 'continua do maior número');
+    // Outra empresa não vê nem altera
+    assert.equal(((await chamar('GET', '/ordens-servico', tokB)).corpo as Os[]).length, 0);
+    assert.equal((await chamar('DELETE', `/ordens-servico/${o1.id}`, tokB)).status, 404);
+    assert.equal((await chamar('PUT', `/ordens-servico/${o1.id}`, tokA, { ...o1, dataInicio: 'ontem' })).status, 400, 'data inválida');
+    assert.equal((await chamar('DELETE', `/ordens-servico/${o1.id}`, tokA)).status, 204);
+    assert.equal(((await chamar('GET', '/ordens-servico', tokA)).corpo as Os[]).some((x) => x.id === o1.id), false);
   });
 
   await passo('ERP: anexos no bucket privado do R2 (envio, link assinado, exclusão junto com o lançamento)', async () => {

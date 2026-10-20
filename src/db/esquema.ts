@@ -642,6 +642,17 @@ export interface DocumentosImportadosTabela extends ColunasTenant {
   enviadoPorNome: Generated<string>;
 }
 
+/** Ordem de serviço: colunas com regra/busca; o resto da OS em `dados` (migração 0044) */
+export interface OrdensServicoTabela extends ColunasTenant {
+  numero: number;
+  situacao: Generated<'aberta' | 'andamento' | 'concluida' | 'cancelada'>;
+  clienteId: string | null;
+  dataInicio: Data;
+  dataConclusao: Data | null;
+  receitaId: string | null;
+  dados: ColumnType<Record<string, unknown>, string, string>;
+}
+
 export interface Banco {
   tenants: TenantsTabela;
   produtos: ProdutosTabela;
@@ -676,6 +687,7 @@ export interface Banco {
   pessoaVeiculos: PessoaVeiculosTabela;
   contaCaixaUsuarios: ContaCaixaUsuariosTabela;
   caixaSessoes: CaixaSessoesTabela;
+  ordensServico: OrdensServicoTabela;
   caixaMovimentos: CaixaMovimentosTabela;
   transferencias: TransferenciasTabela;
   usuariosPlataforma: UsuariosPlataformaTabela;

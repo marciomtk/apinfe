@@ -246,6 +246,7 @@ export async function criarTenant(trx: Trx, d: TenantEntrada, tipoUsuario: 'mast
   // Plano de contas (categorias financeiras) padrão
   await sql`select criar_categorias_padrao(${t.id}::uuid)`.execute(trx);
   await sql`select criar_categorias_caixa(${t.id}::uuid)`.execute(trx);
+  await sql`select criar_categorias_receitas(${t.id}::uuid)`.execute(trx);
   return { cliente: await obterTenant(trx, t.id), senhaInicial };
 }
 

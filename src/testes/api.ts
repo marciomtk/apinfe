@@ -909,7 +909,7 @@ try {
     type Cat = { id: string; nome: string; tipo: 'receita' | 'despesa'; paiId: string | null; dre: boolean };
     const lista = async (tok = tokA) => (await chamar('GET', '/categorias-financeiras', tok)).corpo as Cat[];
     const cats = await lista();
-    assert.equal(cats.filter((c) => c.tipo === 'receita').length, 17, '3 grupos + 13 subcategorias + Sobra de caixa');
+    assert.equal(cats.filter((c) => c.tipo === 'receita').length, 18, '3 grupos + 13 subcategorias + Sobra de caixa + Receitas de Vendas');
     assert.equal(cats.filter((c) => c.tipo === 'despesa').length, 125, '14 grupos + 110 subcategorias + Quebra de caixa');
     assert.ok(cats.every((c) => c.dre));
     const grupo = (nome: string) => cats.find((c) => c.nome.startsWith(nome) && !c.paiId)!;
@@ -917,7 +917,11 @@ try {
     const adm = grupo('4.05');
     assert.equal(sub('Aluguel').paiId, grupo('4.07').id);
     const padrao = (await chamar('GET', '/categorias-financeiras/padrao', tokA)).corpo as { id: string; categoriaId: string }[];
-    assert.equal(padrao.length, 15, '13 operações + quebra e sobra de caixa');
+    assert.equal(padrao.length, 18, '13 operações + quebra e sobra de caixa + OS, contas recebidas e cardápio digital');
+    assert.equal(padrao.find((v) => v.id === 'ordem-servico')!.categoriaId, sub('Receitas de Serviços').id);
+    assert.equal(padrao.find((v) => v.id === 'contas-recebidas')!.categoriaId, sub('Receitas a Identificar').id);
+    assert.equal(padrao.find((v) => v.id === 'cardapio-digital')!.categoriaId, sub('Receitas de Vendas').id);
+    assert.equal(sub('Receitas de Vendas').paiId, grupo('3.01').id);
     assert.equal(padrao.find((v) => v.id === 'quebra-caixa')!.categoriaId, sub('Quebra de caixa').id);
     assert.equal(padrao.find((v) => v.id === 'juros-pagos')!.categoriaId, sub('Juros pagos').id);
     assert.equal((await lista(tokB)).some((c) => c.id === adm.id), false, 'cada empresa tem o seu plano');

@@ -1,0 +1,1957 @@
+/*
+ * Teste de ponta a ponta da API: sobe o app numa porta livre e percorre os fluxos principais
+ * (login, catálogo, tenants, e-mails, permissões do operador, "Esqueci minha senha", isolamento entre tenants).
+ * GRAVA DADOS: só roda com banco local e recém-migrado (ADM_SENHA_INICIAL=admin123).
+ *   npm run teste:api
+ */
+import { env } from '../config/env.js';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { criarApp } from '../app.js';
+import { verificarIsolamento } from '../db/contexto.js';
+import { pool } from '../db/conexao.js';
+import { emailsEmConsole } from '../core/email/enviar.js';
+
+if (env.EMAIL_MODO !== 'console') {
+  console.error('Rode com EMAIL_MODO=console (o teste não envia e-mails de verdade).');
+  process.exit(1);
+}
+if (env.EMAIL_MODO !== 'console') {
+  console.error('Rode com EMAIL_MODO=console (o teste não envia e-mails de verdade).');
+  process.exit(1);
+}
+const host = new URL(env.DATABASE_URL).hostname;
+if (!['localhost', '127.0.0.1', '::1'].includes(host)) {
+  console.error(`Recusado: o teste grava dados e o banco (${host}) não é local.`);
+  process.exit(1);
+}
+
+await verificarIsolamento();
+const servidor = criarApp().listen(0);
+await new Promise((r) => servidor.once('listening', r));
+const base = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}/api`;
+
+async function chamar(metodo: string, rota: string, token?: string, corpo?: unknown) {
+  const r = await fetch(base + rota, {
+    method: metodo,
+    headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
+    body: corpo === undefined ? undefined : JSON.stringify(corpo),
+  });
+  const texto = await r.text();
+  return { status: r.status, corpo: texto ? JSON.parse(texto) : null };
+}
+
+let ok = 0;
+async function passo(nome: string, fn: () => Promise<void>) {
+  await fn();
+  ok++;
+  console.log(`✓ ${nome}`);
+}
+
+try {
+  let master = '';
+  await passo('login do master na plataforma', async () => {
+    const r = await chamar('POST', '/plataforma/auth/login', undefined, { usuario: 'admin', senha: 'admin123' });
+    assert.equal(r.status, 200, JSON.stringify(r.corpo));
+    master = r.corpo.token;
+  });
+
+  await passo('senha errada → 401', async () => {
+    const r = await chamar('POST', '/plataforma/auth/login', undefined, { usuario: 'admin', senha: 'x' });
+    assert.equal(r.status, 401);
+  });
+
+  await passo('sem token → 401', async () => {
+    assert.equal((await chamar('GET', '/plataforma/tenants')).status, 401);
+  });
+
+  let produtoId = '';
+  let planoId = '';
+  await passo('cadastra produto e plano', async () => {
+    const p = await chamar('POST', '/plataforma/produtos', master, { codigo: 'erp', nome: 'Rino ERP' });
+    assert.equal(p.status, 201, JSON.stringify(p.corpo));
+    assert.equal(p.corpo.codigo, 'ERP');
+    produtoId = p.corpo.id;
+    const pl = await chamar('POST', '/plataforma/planos', master, { produtoId, nome: 'Básico', valor: 149.9, periodicidade: 'mensal', limiteUsuarios: 2 });
+    assert.equal(pl.status, 201, JSON.stringify(pl.corpo));
+    assert.equal(pl.corpo.valor, 149.9);
+    planoId = pl.corpo.id;
+  });
+
+  await passo('validação devolve erros por campo', async () => {
+    const r = await chamar('POST', '/plataforma/planos', master, { produtoId, nome: '', valor: 0, periodicidade: 'x' });
+    assert.equal(r.status, 400);
+    assert.ok(r.corpo.campos.nome && r.corpo.campos.valor && r.corpo.campos.periodicidade, JSON.stringify(r.corpo));
+  });
+
+  const tenant = (documento: string, nome: string, email: string) => ({
+    tipoPessoa: 'juridica',
+    documento,
+    nome,
+    email: `contato@${email}`,
+    endereco: { cidade: 'Salvador', estado: 'ba' },
+    admin: { nome: `Admin ${nome}`, usuario: `adm.${email.split('.')[0]}`, email: `admin@${email}` },
+    contrato: { produtoId, planoId, valor: 149.9, dataInicio: '2026-01-01', dataVencimento: '2027-01-01', diaCobranca: 10 },
+  });
+
+  let tenantA = '';
+  const senhas: Record<string, string> = {};
+  // A senha inicial é gerada pela API e vai no e-mail de boas-vindas (6 caracteres, célula em monospace)
+  const senhaDoUltimoEmail = () => emailsEmConsole.at(-1)!.html.match(/monospace[^>]*>([a-z0-9]{6})</)![1];
+  await passo('cria tenants A e B (com contrato, administrador com senha gerada enviada no e-mail de boas-vindas)', async () => {
+    const a = await chamar('POST', '/plataforma/tenants', master, tenant('11.222.333/0001-81', 'Empresa A', 'a.com'));
+    assert.equal(a.status, 201, JSON.stringify(a.corpo));
+    assert.equal(a.corpo.cliente.documento, '11222333000181');
+    assert.equal(a.corpo.cliente.endereco.estado, 'BA');
+    assert.equal(a.corpo.cliente.contrato.planoId, planoId);
+    assert.equal(a.corpo.emailBoasVindas, 'enviado');
+    const boasVindas = emailsEmConsole.at(-1)!;
+    assert.equal(boasVindas.para, 'admin@a.com');
+    assert.ok(boasVindas.html.includes('adm.a'), 'o login no e-mail é o usuário');
+    senhas.a = senhaDoUltimoEmail();
+    assert.equal(a.corpo.senhaInicial, undefined, 'com o e-mail enviado, a senha não volta na resposta');
+    tenantA = a.corpo.cliente.id;
+    const b = await chamar('POST', '/plataforma/tenants', master, tenant('44555666000181', 'Empresa B', 'b.com'));
+    assert.equal(b.status, 201, JSON.stringify(b.corpo));
+    senhas.b = senhaDoUltimoEmail();
+  });
+
+  await passo('CNPJ inválido → 400 no campo documento', async () => {
+    const r = await chamar('POST', '/plataforma/tenants', master, tenant('11222333000100', 'X', 'x.com'));
+    assert.equal(r.status, 400);
+    assert.ok(r.corpo.campos.documento);
+  });
+
+  await passo('lista tenants com contrato e administrador', async () => {
+    const r = await chamar('GET', '/plataforma/tenants', master);
+    assert.equal(r.corpo.length, 2);
+    assert.ok(r.corpo.every((t: { admin: { email: string } }) => t.admin.email.startsWith('admin@')));
+  });
+
+  let operador = '';
+  await passo('master cria operador (senha gerada no e-mail de boas-vindas); operador entra', async () => {
+    const r = await chamar('POST', '/plataforma/usuarios', master, { nome: 'Op', usuario: 'Operador.1', email: 'Op@Rino.com', tipo: 'operador' });
+    assert.equal(r.status, 201, JSON.stringify(r.corpo));
+    assert.equal(r.corpo.usuario.usuario, 'operador.1');
+    assert.equal(r.corpo.usuario.senhaHash, undefined);
+    assert.equal(r.corpo.emailBoasVindas, 'enviado');
+    assert.equal(r.corpo.senhaInicial, undefined, 'com o e-mail enviado, a senha não volta na resposta');
+    assert.equal(emailsEmConsole.at(-1)!.para, 'op@rino.com');
+    senhas.operador = senhaDoUltimoEmail();
+    operador = (await chamar('POST', '/plataforma/auth/login', undefined, { usuario: 'operador.1', senha: senhas.operador })).corpo.token;
+    assert.ok(operador);
+  });
+
+  await passo('usuário (login) e e-mail não repetem (usuário do adm e administrador do cliente)', async () => {
+    const base = { nome: 'Outro', tipo: 'operador' };
+    const login = await chamar('POST', '/plataforma/usuarios', master, { ...base, usuario: 'OPERADOR.1', email: 'outro@rino.com' });
+    assert.equal(login.status, 409, JSON.stringify(login.corpo));
+    assert.ok(login.corpo.campos.usuario);
+    const email = await chamar('POST', '/plataforma/usuarios', master, { ...base, usuario: 'outro', email: 'OP@rino.com' });
+    assert.equal(email.status, 409, JSON.stringify(email.corpo));
+    assert.ok(email.corpo.campos.email);
+
+    const lista: { id: string; nome: string }[] = (await chamar('GET', '/plataforma/tenants', master)).corpo;
+    const novo = await chamar('POST', '/plataforma/tenants', master, { ...tenant('77888999000181', 'Empresa C', 'c.com'), admin: { nome: 'Admin C', usuario: 'adm.c', email: 'ADMIN@a.com' } });
+    assert.equal(novo.status, 409, JSON.stringify(novo.corpo));
+    assert.ok(novo.corpo.campos['admin.email']);
+    const loginRepetido = await chamar('POST', '/plataforma/tenants', master, { ...tenant('77888999000181', 'Empresa C', 'c.com'), admin: { nome: 'Admin C', usuario: 'ADM.A', email: 'admin@c.com' } });
+    assert.equal(loginRepetido.status, 409, JSON.stringify(loginRepetido.corpo));
+    assert.ok(loginRepetido.corpo.campos['admin.usuario']);
+    assert.equal((await chamar('POST', '/plataforma/tenants', master, { ...tenant('77888999000181', 'Empresa C', 'c.com'), admin: { nome: 'Admin C', usuario: 'com espaço', email: 'admin@c.com' } })).status, 400);
+    const b = lista.find((t) => t.nome === 'Empresa B')!;
+    const edicao = await chamar('PUT', `/plataforma/tenants/${b.id}`, master, { ...tenant('44555666000181', 'Empresa B', 'b.com'), admin: { nome: 'Admin B', usuario: 'adm.a', email: 'admin@a.com' } });
+    assert.equal(edicao.status, 409, JSON.stringify(edicao.corpo));
+    assert.ok(edicao.corpo.campos['admin.email'] && edicao.corpo.campos['admin.usuario']);
+    // O próprio usuário/e-mail na edição não conta como repetido
+    assert.equal((await chamar('PUT', `/plataforma/tenants/${b.id}`, master, tenant('44555666000181', 'Empresa B', 'b.com'))).status, 200);
+    assert.equal((await chamar('GET', '/plataforma/tenants', master)).corpo.length, 2, 'nada foi gravado');
+  });
+
+  await passo('operador: não edita tenant, não mexe em catálogo nem em usuários', async () => {
+    assert.equal((await chamar('PUT', `/plataforma/tenants/${tenantA}`, operador, tenant('11222333000181', 'Mudou', 'a.com'))).status, 403);
+    assert.equal((await chamar('POST', '/plataforma/produtos', operador, { nome: 'X' })).status, 403);
+    assert.equal((await chamar('GET', '/plataforma/usuarios', operador)).status, 403);
+  });
+
+  await passo('operador suspende, mas não reativa', async () => {
+    const s = await chamar('PATCH', `/plataforma/tenants/${tenantA}/situacao`, operador, { situacao: 'suspenso' });
+    assert.equal(s.status, 200, JSON.stringify(s.corpo));
+    assert.equal((await chamar('PATCH', `/plataforma/tenants/${tenantA}/situacao`, operador, { situacao: 'ativo' })).status, 403);
+  });
+
+  await passo('tenant suspenso não entra; master reativa', async () => {
+    const r = await chamar('POST', '/auth/login', undefined, { usuario: 'adm.a', senha: senhas.a });
+    assert.equal(r.status, 403, JSON.stringify(r.corpo));
+    assert.equal((await chamar('PATCH', `/plataforma/tenants/${tenantA}/situacao`, master, { situacao: 'ativo' })).status, 200);
+  });
+
+  let tokA = '';
+  let tokB = '';
+  await passo('administradores entram com a senha inicial', async () => {
+    const a = await chamar('POST', '/auth/login', undefined, { usuario: 'adm.a', senha: senhas.a });
+    assert.equal(a.status, 200, JSON.stringify(a.corpo));
+    tokA = a.corpo.token;
+    assert.equal(a.corpo.empresa.nome, 'Empresa A');
+    assert.ok(Number.isInteger(a.corpo.empresa.codigo) && a.corpo.empresa.codigo > 0, 'código da empresa (ID de suporte)');
+    assert.ok(a.corpo.empresa.razaoSocial, 'razão social (ou nome, se vazia)');
+    const b = await chamar('POST', '/auth/login', undefined, { usuario: 'adm.b', senha: senhas.b });
+    assert.equal(b.status, 200, JSON.stringify(b.corpo));
+    tokB = b.corpo.token;
+  });
+
+  let pessoaA = '';
+  await passo('o adm não define a senha do cliente (senha enviada na edição é ignorada)', async () => {
+    const corpo = { ...tenant('11222333000181', 'Empresa A', 'a.com'), admin: { nome: 'Admin Empresa A', usuario: 'adm.a', email: 'admin@a.com', senha: 'invasao123' } };
+    assert.equal((await chamar('PUT', `/plataforma/tenants/${tenantA}`, master, corpo)).status, 200);
+    assert.equal((await chamar('POST', '/auth/login', undefined, { usuario: 'adm.a', senha: 'invasao123' })).status, 401);
+    assert.equal((await chamar('POST', '/auth/login', undefined, { usuario: 'adm.a', senha: senhas.a })).status, 200);
+  });
+
+  await passo('sequência por tenant nas pessoas (A: 1, 2 · B: 1)', async () => {
+    const p1 = await chamar('POST', '/pessoas', tokA, { tipoPessoa: 'fisica', documento: '529.982.247-25', nome: 'Cliente A1', papeis: { cliente: true, fornecedor: false, transportadora: false } });
+    assert.equal(p1.status, 201, JSON.stringify(p1.corpo));
+    const p2 = await chamar('POST', '/pessoas', tokA, { tipoPessoa: 'juridica', nome: 'Fornecedor A2', papeis: { cliente: false, fornecedor: true, transportadora: false } });
+    const p3 = await chamar('POST', '/pessoas', tokB, { tipoPessoa: 'juridica', nome: 'Cliente B1', papeis: { cliente: true, fornecedor: false, transportadora: false } });
+    assert.deepEqual([p1.corpo.codigo, p2.corpo.codigo, p3.corpo.codigo], [1, 2, 1]);
+    pessoaA = p1.corpo.id;
+  });
+
+  await passo('B não vê nem altera nem exclui as pessoas de A', async () => {
+    const lista = await chamar('GET', '/pessoas?situacao=todos', tokB);
+    assert.deepEqual(lista.corpo.itens.map((p: { nome: string }) => p.nome), ['Cliente B1']);
+    assert.equal((await chamar('GET', `/pessoas/${pessoaA}`, tokB)).status, 404);
+    const put = await chamar('PUT', `/pessoas/${pessoaA}`, tokB, { tipoPessoa: 'juridica', nome: 'invadido', papeis: { cliente: true, fornecedor: false, transportadora: false } });
+    assert.equal(put.status, 404);
+    const del = await chamar('DELETE', '/pessoas', tokB, { ids: [pessoaA] });
+    assert.equal(del.corpo.excluidos, 0);
+    assert.equal((await chamar('GET', `/pessoas/${pessoaA}`, tokA)).corpo.nome, 'Cliente A1');
+  });
+
+  await passo('cadastro completo de pessoa (máscaras viram dígitos, contatos, e-mails, situação em lote)', async () => {
+    const r = await chamar('POST', '/pessoas', tokA, {
+      tipoPessoa: 'juridica',
+      documento: '11.444.777/0001-61',
+      nome: 'Distribuidora Teste',
+      razaoSocial: 'DISTRIBUIDORA TESTE LTDA',
+      papeis: { cliente: false, fornecedor: true, transportadora: false },
+      emails: ['Compras@Dist.com', 'compras@dist.com', 'fin@dist.com'],
+      telefoneComercial: '(71) 3333-4444',
+      telefoneCelular: '(71) 99999-8888',
+      whatsapp: '(71) 99999-8888',
+      dataAbertura: '2010-05-20',
+      optanteSimples: true,
+      indicadorIE: '1',
+      inscricaoEstadual: '123456789',
+      endereco: { cep: '40.010-000', logradouro: 'Rua A', numero: '10', bairro: 'Comércio', cidade: 'Salvador', estado: 'ba' },
+      contatos: [
+        { nome: 'Ana', email: 'ana@dist.com', telefoneCelular: '(71) 98888-7777', cargo: 'Compras' },
+        { nome: '', email: '', telefoneComercial: '', telefoneCelular: '', cargo: '' },
+      ],
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.corpo));
+    const p = r.corpo;
+    assert.equal(p.documento, '11444777000161');
+    assert.equal(typeof p.codigo, 'number', 'código gerado pelo sistema');
+    assert.deepEqual(p.emails, ['compras@dist.com', 'fin@dist.com'], 'minúsculas e sem repetir');
+    assert.equal(p.telefoneComercial, '7133334444');
+    assert.equal(p.telefoneCelular, '71999998888');
+    assert.equal(p.endereco.cep, '40010000');
+    assert.equal(p.endereco.estado, 'BA');
+    assert.equal(p.endereco.pais, 'Brasil');
+    assert.equal(p.indicadorIE, '1');
+    assert.equal(p.dataAbertura, '2010-05-20');
+    assert.equal(p.contatos.length, 1, 'linha em branco não grava');
+    assert.equal(p.contatos[0].telefoneCelular, '71988887777');
+    const ruim = await chamar('POST', '/pessoas', tokA, {
+      tipoPessoa: 'juridica', nome: 'X', papeis: { cliente: true, fornecedor: false, transportadora: false }, telefoneComercial: '(71) 333', endereco: { cep: '4001' },
+    });
+    assert.equal(ruim.status, 400);
+    assert.ok(ruim.corpo.campos.telefoneComercial && ruim.corpo.campos['endereco.cep'], JSON.stringify(ruim.corpo.campos));
+    const emailRuim = await chamar('POST', '/pessoas', tokA, { tipoPessoa: 'juridica', nome: 'X', papeis: { cliente: true, fornecedor: false, transportadora: false }, emails: ['nao-e-email'] });
+    assert.ok(emailRuim.corpo.campos['emails.0']);
+    assert.ok((await chamar('GET', '/pessoas?busca=fin@dist', tokA)).corpo.itens.some((x: { id: string }) => x.id === p.id), 'busca por e-mail');
+    const inativa = await chamar('PATCH', '/pessoas/situacao', tokA, { ids: [p.id], ativo: false });
+    assert.equal(inativa.corpo.alterados, 1);
+    assert.equal((await chamar('GET', `/pessoas/${p.id}`, tokA)).corpo.ativo, false);
+    assert.equal((await chamar('PATCH', '/pessoas/situacao', tokB, { ids: [p.id], ativo: true })).corpo.alterados, 0, 'outra empresa não altera');
+  });
+
+  await passo('lista de pessoas paginada no servidor (contadores das abas, ordem, filtros, por ids)', async () => {
+    // A tem: Cliente A1 (ativo), Fornecedor A2 (ativo) e Distribuidora Teste (inativa)
+    const todos = await chamar('GET', '/pessoas?situacao=todos', tokA);
+    assert.deepEqual(todos.corpo.contagens, { todos: 3, ativo: 2, inativo: 1 });
+    assert.equal(todos.corpo.total, 3);
+    const inativos = await chamar('GET', '/pessoas?situacao=inativo', tokA);
+    assert.equal(inativos.corpo.total, 1);
+    assert.equal(inativos.corpo.contagens.todos, 3, 'contadores não dependem da aba');
+    const desc = await chamar('GET', '/pessoas?situacao=todos&ordem=nome&direcao=desc', tokA);
+    assert.deepEqual(desc.corpo.itens.map((x: { nome: string }) => x.nome), ['Fornecedor A2', 'Distribuidora Teste', 'Cliente A1']);
+    const pagina2 = await chamar('GET', '/pessoas?situacao=todos&limite=2&pagina=2', tokA);
+    assert.equal(pagina2.corpo.itens.length, 1);
+    assert.equal(pagina2.corpo.total, 3);
+    assert.equal((await chamar('GET', '/pessoas?situacao=todos&cidade=salv', tokA)).corpo.total, 1, 'filtro por cidade');
+    assert.equal((await chamar('GET', '/pessoas?situacao=todos&documento=11.444', tokA)).corpo.total, 1, 'filtro por documento com máscara');
+    assert.equal((await chamar('GET', '/pessoas?situacao=todos&tipo=fís', tokA)).corpo.total, 1, 'filtro por tipo');
+    const fornecedores = await chamar('GET', '/pessoas?situacao=todos&papel=fornecedor', tokA);
+    assert.deepEqual(fornecedores.corpo.contagens, { todos: 2, ativo: 1, inativo: 1 });
+    const ids = todos.corpo.itens.map((x: { id: string }) => x.id);
+    const porIds = await chamar('GET', `/pessoas/por-ids?ids=${ids.slice(0, 2).join(',')}`, tokA);
+    assert.equal(porIds.status, 200, JSON.stringify(porIds.corpo));
+    assert.equal(porIds.corpo.length, 2);
+    assert.equal((await chamar('GET', `/pessoas/por-ids?ids=${ids.join(',')}`, tokB)).corpo.length, 0, 'outra empresa não vê');
+    assert.equal((await chamar('GET', '/pessoas/por-ids?ids=abc', tokA)).status, 400);
+  });
+
+  await passo('filtros e busca nas pessoas', async () => {
+    assert.equal((await chamar('GET', '/pessoas?papel=fornecedor', tokA)).corpo.total, 1);
+    assert.equal((await chamar('GET', '/pessoas?busca=52998224725', tokA)).corpo.itens[0]?.nome, 'Cliente A1');
+    assert.ok((await chamar('GET', '/pessoas?busca=2', tokA)).corpo.itens.some((p: { codigo: number }) => p.codigo === 2));
+  });
+
+  await passo('escopos não se misturam', async () => {
+    assert.equal((await chamar('GET', '/plataforma/tenants', tokA)).status, 403);
+    assert.equal((await chamar('GET', '/pessoas', master)).status, 403);
+  });
+
+  await passo('produto com plano não é excluído (409)', async () => {
+    assert.equal((await chamar('DELETE', `/plataforma/produtos/${produtoId}`, master)).status, 409);
+  });
+
+  await passo('master não se rebaixa nem se exclui', async () => {
+    const eu = (await chamar('POST', '/plataforma/auth/login', undefined, { usuario: 'admin', senha: 'admin123' })).corpo.usuario;
+    const r = await chamar('PUT', `/plataforma/usuarios/${eu.id}`, master, { nome: 'Administrador', usuario: 'admin', email: 'admin@rino.com', tipo: 'operador', ativo: true });
+    assert.equal(r.status, 400);
+    assert.equal((await chamar('DELETE', `/plataforma/usuarios/${eu.id}`, master)).status, 400);
+  });
+
+  const tokenDoUltimoEmail = () => new URL([...emailsEmConsole.at(-1)!.html.matchAll(/href="([^"]+)"/g)][0][1]).searchParams.get('token')!;
+
+  await passo('adm: esqueci minha senha (e-mail desconhecido → 404; conhecido → link que vale uma vez)', async () => {
+    assert.equal((await chamar('POST', '/plataforma/auth/esqueci-senha', undefined, { email: 'ninguem@rino.com' })).status, 404);
+    const r = await chamar('POST', '/plataforma/auth/esqueci-senha', undefined, { email: 'op@rino.com' });
+    assert.equal(r.status, 200, JSON.stringify(r.corpo));
+    assert.equal(emailsEmConsole.at(-1)!.para, 'op@rino.com');
+    const token = tokenDoUltimoEmail();
+    const nova = await chamar('POST', '/plataforma/auth/redefinir-senha', undefined, { token, senha: 'novasenha9' });
+    assert.equal(nova.status, 200, JSON.stringify(nova.corpo));
+    assert.equal(nova.corpo.usuario.usuario, 'operador.1');
+    assert.equal((await chamar('POST', '/plataforma/auth/login', undefined, { usuario: 'operador.1', senha: 'novasenha9' })).status, 200);
+    assert.equal((await chamar('POST', '/plataforma/auth/login', undefined, { usuario: 'operador.1', senha: senhas.operador })).status, 401);
+    assert.equal((await chamar('POST', '/plataforma/auth/redefinir-senha', undefined, { token, senha: 'outrasenha9' })).status, 400);
+  });
+
+  await passo('ERP: esqueci minha senha → link → nova senha e já entra', async () => {
+    assert.equal((await chamar('POST', '/auth/esqueci-senha', undefined, { email: 'ninguem@a.com' })).status, 404);
+    assert.equal((await chamar('POST', '/auth/esqueci-senha', undefined, { email: 'admin@a.com' })).status, 200);
+    const token = tokenDoUltimoEmail();
+    const r = await chamar('POST', '/auth/redefinir-senha', undefined, { token, senha: 'trocada123' });
+    assert.equal(r.status, 200, JSON.stringify(r.corpo));
+    assert.equal(r.corpo.empresa.nome, 'Empresa A');
+    assert.equal((await chamar('POST', '/auth/login', undefined, { usuario: 'ADM.A', senha: 'trocada123' })).status, 200);
+  });
+
+  await passo('recursos dos planos: cadastro no adm e cards no ERP (/plano)', async () => {
+    const r1 = await chamar('POST', '/plataforma/recursos', master, { produtoId, nome: 'Emissão de NF-e', ordem: 1 });
+    assert.equal(r1.status, 201, JSON.stringify(r1.corpo));
+    const r2 = (await chamar('POST', '/plataforma/recursos', master, { produtoId, nome: 'Controle de estoque', descricao: 'Com inventário', ordem: 2 })).corpo;
+    assert.equal((await chamar('POST', '/plataforma/recursos', operador, { produtoId, nome: 'X' })).status, 403, 'operador não altera o catálogo');
+    const outroProduto = (await chamar('POST', '/plataforma/produtos', master, { codigo: 'pdv', nome: 'Rino PDV' })).corpo;
+    const deOutro = (await chamar('POST', '/plataforma/recursos', master, { produtoId: outroProduto.id, nome: 'Recurso do PDV' })).corpo;
+
+    const basico = { produtoId, nome: 'Básico', valor: 149.9, periodicidade: 'mensal', limiteUsuarios: 2 };
+    const b = await chamar('PUT', `/plataforma/planos/${planoId}`, master, { ...basico, recursos: [r1.corpo.id] });
+    assert.equal(b.status, 200, JSON.stringify(b.corpo));
+    assert.deepEqual(b.corpo.recursos, [r1.corpo.id]);
+    assert.equal((await chamar('PUT', `/plataforma/planos/${planoId}`, master, { ...basico, recursos: [deOutro.id] })).status, 400, 'recurso de outro produto');
+    const pro = await chamar('POST', '/plataforma/planos', master, {
+      produtoId, nome: 'Profissional', valor: 599.4, periodicidade: 'semestral', limiteUsuarios: 0, destaque: true, ordem: 2, recursos: [r2.id, r1.corpo.id],
+    });
+    assert.equal(pro.status, 201, JSON.stringify(pro.corpo));
+    assert.deepEqual(pro.corpo.recursos, [r1.corpo.id, r2.id], 'na ordem dos recursos');
+
+    const meu = await chamar('GET', '/plano', tokA);
+    assert.equal(meu.status, 200, JSON.stringify(meu.corpo));
+    assert.equal(meu.corpo.produto.nome, 'Rino ERP');
+    assert.equal(meu.corpo.contrato.planoId, planoId);
+    assert.deepEqual(meu.corpo.recursos.map((r: { nome: string }) => r.nome), ['Emissão de NF-e', 'Controle de estoque'], 'só os recursos do produto do cliente');
+    assert.deepEqual(meu.corpo.planos.map((p: { nome: string }) => p.nome), ['Básico', 'Profissional']);
+    assert.equal(meu.corpo.planos[1].destaque, true);
+    assert.ok(meu.corpo.usuariosAtivos >= 1);
+    assert.equal((await chamar('GET', '/plano', master)).status, 403, 'token do adm não acessa a rota do ERP');
+
+    assert.equal((await chamar('DELETE', `/plataforma/recursos/${r2.id}`, master)).status, 204);
+    const planos = (await chamar('GET', '/plataforma/planos', master)).corpo;
+    assert.deepEqual(planos.find((p: { id: string }) => p.id === pro.corpo.id).recursos, [r1.corpo.id], 'excluir tira o recurso dos planos');
+  });
+
+  await passo('municípios do IBGE: sincronização pelo adm, busca sem acento, código conferido nos cadastros', async () => {
+    // IBGE simulado: 200 municípios por UF (+ os reais usados nos testes)
+    const { createServer: criarHttp } = await import('node:http');
+    const reais: Record<string, { nome: string; codigo_ibge: string }[]> = {
+      BA: [
+        { nome: 'Salvador', codigo_ibge: '2927408' },
+        { nome: 'Teixeira de Freitas', codigo_ibge: '2931350' },
+        { nome: 'São Félix', codigo_ibge: '2929206' },
+      ],
+    };
+    const ibge = criarHttp((_req, res) => {
+      const lista = Object.entries(codigosUf).flatMap(([uf, est]) => [
+        ...(reais[uf] ?? []).map((m) => ({ 'municipio-id': Number(m.codigo_ibge), 'municipio-nome': m.nome, 'UF-sigla': uf })),
+        ...Array.from({ length: 200 }, (_, i) => ({ 'municipio-id': est * 100000 + 50000 + i, 'municipio-nome': `Cidade ${uf} ${i + 1}`, 'UF-sigla': uf })),
+      ]);
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(lista));
+    }).listen(0);
+    const codigosUf: Record<string, number> = {
+      RO: 11, AC: 12, AM: 13, RR: 14, PA: 15, AP: 16, TO: 17, MA: 21, PI: 22, CE: 23, RN: 24, PB: 25, PE: 26, AL: 27, SE: 28, BA: 29,
+      MG: 31, ES: 32, RJ: 33, SP: 35, PR: 41, SC: 42, RS: 43, MS: 50, MT: 51, GO: 52, DF: 53,
+    };
+    await new Promise((r) => ibge.once('listening', r));
+    const urlOriginal = env.MUNICIPIOS_URL;
+    env.MUNICIPIOS_URL = `http://127.0.0.1:${(ibge.address() as AddressInfo).port}`;
+    try {
+      assert.equal((await chamar('POST', '/plataforma/tabelas-fiscais/municipios/sincronizar', operador)).status, 403, 'só master');
+      const sinc = await chamar('POST', '/plataforma/tabelas-fiscais/municipios/sincronizar', master);
+      assert.equal(sinc.status, 200, JSON.stringify(sinc.corpo));
+      assert.equal(sinc.corpo.municipios.total, 27 * 200 + 3);
+
+      // Empresa A foi cadastrada com cidade "Salvador"/BA sem código: a sincronização completa
+      assert.equal((await chamar('GET', '/empresa', tokA)).corpo.endereco.cidadeIbge, 2927408);
+
+      const estados = await chamar('GET', '/plataforma/municipios/estados', master);
+      assert.equal(estados.corpo.length, 27, 'adm também lê');
+      assert.equal(estados.corpo.find((e: { sigla: string }) => e.sigla === 'BA').codigo, 29);
+      const teix = await chamar('GET', '/municipios?uf=ba&busca=teix', tokA);
+      assert.deepEqual(teix.corpo[0], { codigo: 2931350, nome: 'TEIXEIRA DE FREITAS', uf: 'BA' });
+      assert.equal((await chamar('GET', '/municipios?uf=BA&busca=sao fel', tokA)).corpo[0]?.codigo, 2929206, 'busca sem acento');
+      assert.equal((await chamar('GET', '/municipios?busca=cidade&limite=5', tokA)).corpo.length, 5);
+      assert.equal((await chamar('GET', '/municipios/2927408', tokB)).corpo.nome, 'SALVADOR', 'tabela pública');
+
+      // Pessoa: com o código, a API grava o nome e a UF oficiais; código inexistente é recusado
+      const pessoa = await chamar('POST', '/pessoas', tokA, {
+        tipoPessoa: 'fisica', nome: 'Com cidade', papeis: { cliente: true, fornecedor: false, transportadora: false },
+        endereco: { cidade: 'teixeira', cidadeIbge: 2931350, estado: 'sp' },
+      });
+      assert.equal(pessoa.status, 201, JSON.stringify(pessoa.corpo));
+      assert.equal(pessoa.corpo.endereco.cidade, 'TEIXEIRA DE FREITAS');
+      assert.equal(pessoa.corpo.endereco.estado, 'BA');
+      assert.equal(pessoa.corpo.endereco.cidadeIbge, 2931350);
+      const errada = await chamar('POST', '/pessoas', tokA, { tipoPessoa: 'fisica', nome: 'X', papeis: { cliente: true, fornecedor: false, transportadora: false }, endereco: { cidadeIbge: 2999999 } });
+      assert.equal(errada.status, 400);
+      assert.ok(errada.corpo.campos['endereco.cidadeIbge']);
+    } finally {
+      ibge.close();
+      env.MUNICIPIOS_URL = urlOriginal;
+    }
+  });
+
+  await passo('ERP: dados da empresa (administrador altera; CNPJ não muda; CNAE da tabela oficial)', async () => {
+    const cnaes = (await chamar('GET', '/cnaes', tokA)).corpo as { codigo: string; descricao: string }[];
+    assert.equal(cnaes.length, 1332);
+    assert.ok(cnaes.some((c) => c.codigo === '7312-2/00'));
+    const antes = (await chamar('GET', '/empresa', tokA)).corpo;
+    assert.equal(antes.documento, '11222333000181');
+    const corpo = {
+      razaoSocial: 'Empresa A Ltda',
+      nomeFantasia: 'Empresa A',
+      cnae: '4721-1/02',
+      dataFundacao: '2020-03-15',
+      regime: 'simples',
+      optanteMei: false,
+      vendeProduto: true,
+      vendeServico: false,
+      endereco: { cep: '45.985-580', logradouro: 'Rua José Tomás da Silva', numero: '417', complemento: '', bairro: 'Centro', cidade: 'Teixeira de Freitas', cidadeIbge: 2931350, uf: 'ba' },
+      telefone: '(73) 9990-3767',
+      email: 'contato@a.com',
+      documento: '99999999999999',
+    };
+    const r = await chamar('PUT', '/empresa', tokA, corpo);
+    assert.equal(r.status, 200, JSON.stringify(r.corpo));
+    assert.equal(r.corpo.cnae.descricao, 'Padaria e confeitaria com predominância de revenda');
+    assert.equal(r.corpo.endereco.cep, '45985580');
+    assert.equal(r.corpo.endereco.uf, 'BA');
+    assert.equal(r.corpo.endereco.cidade, 'TEIXEIRA DE FREITAS', 'nome oficial do IBGE');
+    assert.equal(r.corpo.endereco.cidadeIbge, 2931350);
+    const semCidade = await chamar('PUT', '/empresa', tokA, { ...corpo, endereco: { ...corpo.endereco, cidadeIbge: undefined } });
+    assert.equal(semCidade.status, 400);
+    assert.ok(semCidade.corpo.campos['endereco.cidadeIbge'], JSON.stringify(semCidade.corpo));
+    assert.equal(r.corpo.documento, '11222333000181', 'o CNPJ não muda pelo ERP');
+    assert.equal((await chamar('PUT', '/empresa', tokA, { ...corpo, cnae: '9999-9/99' })).status, 400);
+    const semVenda = await chamar('PUT', '/empresa', tokA, { ...corpo, vendeProduto: false });
+    assert.equal(semVenda.status, 400);
+    assert.ok(semVenda.corpo.campos.vende);
+    assert.equal((await chamar('GET', '/empresa', master)).status, 403, 'token do adm não acessa');
+    // A alteração entra no log da própria empresa (escopo erp), com o usuário do ERP
+    const { comPlataforma } = await import('../db/contexto.js');
+    const log = await comPlataforma(undefined, (trx) =>
+      trx.selectFrom('logs').select(['escopo', 'usuarioLogin', 'tenantId', 'depois']).where('entidade', '=', 'tenants').where('acao', '=', 'alteracao').orderBy('id', 'desc').executeTakeFirstOrThrow(),
+    );
+    assert.equal(log.escopo, 'erp');
+    assert.equal(log.usuarioLogin, 'adm.a');
+    assert.equal(log.tenantId, tenantA);
+    assert.equal((log.depois as Record<string, unknown>).cnae, '4721-1/02');
+
+    // Marca: PNG gerado aqui (quadrado e não quadrado)
+    const zlib = await import('node:zlib');
+    const png = (l: number, a: number) => {
+      const bloco = (tipo: string, dados: Buffer) => {
+        const t = Buffer.concat([Buffer.from(tipo, 'ascii'), dados]);
+        const tam = Buffer.alloc(4);
+        tam.writeUInt32BE(dados.length);
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(zlib.crc32(t) >>> 0);
+        return Buffer.concat([tam, t, crc]);
+      };
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(l, 0);
+      ihdr.writeUInt32BE(a, 4);
+      ihdr[8] = 8; // 8 bits
+      ihdr[9] = 6; // RGBA
+      const linhas = Buffer.alloc((l * 4 + 1) * a);
+      const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const b = Buffer.concat([sig, bloco('IHDR', ihdr), bloco('IDAT', zlib.deflateSync(linhas)), bloco('IEND', Buffer.alloc(0))]);
+      return `data:image/png;base64,${b.toString('base64')}`;
+    };
+    assert.equal((await chamar('GET', '/empresa/marca', tokA)).corpo.imagem, null);
+    assert.equal((await chamar('PUT', '/empresa/marca', tokA, { imagem: png(300, 200) })).status, 400, 'precisa ser quadrada');
+    assert.equal((await chamar('PUT', '/empresa/marca', tokA, { imagem: 'data:image/png;base64,' + Buffer.from('nao e png').toString('base64') })).status, 400);
+    assert.equal((await chamar('PUT', '/empresa/marca', tokA, { imagem: png(256, 256) })).status, 204);
+    const marca = (await chamar('GET', '/empresa/marca', tokA)).corpo;
+    assert.match(marca.imagem, /^data:image\/png;base64,iVBOR/);
+    // Outra empresa não vê a marca de A
+    const tokB2 = (await chamar('POST', '/auth/login', undefined, { usuario: 'adm.b', senha: senhas.b })).corpo.token;
+    assert.equal((await chamar('GET', '/empresa/marca', tokB2)).corpo.imagem, null);
+    const logMarca = await comPlataforma(undefined, (trx) =>
+      trx.selectFrom('logs').select(['escopo', 'usuarioLogin', 'depois']).where('entidade', '=', 'empresas_marca').orderBy('id', 'desc').executeTakeFirstOrThrow(),
+    );
+    assert.equal(logMarca.usuarioLogin, 'adm.a');
+    assert.ok(!JSON.stringify(logMarca.depois).includes('iVBOR'), 'o log não guarda a imagem');
+    assert.equal((await chamar('DELETE', '/empresa/marca', tokA)).status, 204);
+    assert.equal((await chamar('GET', '/empresa/marca', tokA)).corpo.imagem, null);
+
+    // Avatar do usuário: menor (64 a 256 px), só o próprio
+    assert.equal((await chamar('PUT', '/minha-conta/avatar', tokA, { imagem: png(512, 512) })).status, 400, 'avatar acima de 256 px');
+    assert.equal((await chamar('PUT', '/minha-conta/avatar', tokA, { imagem: png(128, 128) })).status, 204);
+    assert.match((await chamar('GET', '/minha-conta/avatar', tokA)).corpo.imagem, /^data:image\/png;base64,/);
+    assert.equal((await chamar('GET', '/minha-conta/avatar', tokB2)).corpo.imagem, null, 'cada usuário vê o próprio');
+    assert.equal((await chamar('DELETE', '/minha-conta/avatar', tokA)).status, 204);
+    assert.equal((await chamar('GET', '/minha-conta/avatar', tokA)).corpo.imagem, null);
+
+    // Certificado digital A1: PFX gerado aqui (e-CNPJ: CN "RAZÃO:CNPJ")
+    const forge = (await import('node-forge')).default;
+    const gerarPfx = (cn: string, senha: string, dias = 365) => {
+      const chaves = forge.pki.rsa.generateKeyPair(1024);
+      const cert = forge.pki.createCertificate();
+      cert.publicKey = chaves.publicKey;
+      cert.serialNumber = '01';
+      cert.validity.notBefore = new Date(Date.now() - 86_400_000 * 2);
+      cert.validity.notAfter = new Date(Date.now() + 86_400_000 * dias);
+      cert.setSubject([{ name: 'commonName', value: cn }]);
+      cert.setIssuer([{ name: 'commonName', value: cn }]);
+      cert.sign(chaves.privateKey);
+      const p12 = forge.pkcs12.toPkcs12Asn1(chaves.privateKey, [cert], senha, { algorithm: '3des' });
+      return Buffer.from(forge.asn1.toDer(p12).getBytes(), 'binary').toString('base64');
+    };
+    assert.equal((await chamar('GET', '/certificado', tokA)).corpo.configurado, false);
+    const certA = gerarPfx('EMPRESA A LTDA:11222333000181', 'segredo1');
+    const senhaErrada = await chamar('PUT', '/certificado', tokA, { nome: 'a.pfx', arquivo: certA, senha: 'x' });
+    assert.equal(senhaErrada.status, 400);
+    assert.ok(senhaErrada.corpo.campos.senha);
+    const outraEmpresa = await chamar('PUT', '/certificado', tokA, { nome: 'b.pfx', arquivo: gerarPfx('OUTRA SA:44555666000181', 'x1'), senha: 'x1' });
+    assert.equal(outraEmpresa.status, 400, 'certificado de outro CNPJ');
+    assert.equal((await chamar('PUT', '/certificado', tokA, { nome: 'v.pfx', arquivo: gerarPfx('EMPRESA A LTDA:11222333000181', 'x1', -5), senha: 'x1' })).status, 400, 'vencido');
+    assert.equal((await chamar('PUT', '/certificado', tokA, { nome: 'a.txt', arquivo: certA, senha: 'segredo1' })).status, 400, 'extensão');
+    const ok = await chamar('PUT', '/certificado', tokA, { nome: 'empresa-a.pfx', arquivo: certA, senha: 'segredo1' });
+    assert.equal(ok.status, 200, JSON.stringify(ok.corpo));
+    assert.equal(ok.corpo.titular, 'EMPRESA A LTDA');
+    assert.equal(ok.corpo.cnpj, '11222333000181');
+    assert.equal(ok.corpo.situacao, 'valido');
+    assert.ok(!JSON.stringify(ok.corpo).includes('segredo1') && !('arquivo' in ok.corpo && ok.corpo.arquivo !== 'empresa-a.pfx'), 'nem arquivo nem senha voltam');
+    assert.equal((await chamar('GET', '/certificado', tokB2)).corpo.configurado, false, 'outra empresa não vê');
+    const gravado = await comPlataforma(undefined, (trx) => trx.selectFrom('certificadosDigitais').select(['pfxCifrado', 'senhaCifrada']).executeTakeFirstOrThrow());
+    assert.ok(gravado.senhaCifrada.startsWith('v1:') && !gravado.senhaCifrada.includes('segredo1'), 'senha cifrada no banco');
+    const logCert = await comPlataforma(undefined, (trx) =>
+      trx.selectFrom('logs').select(['depois']).where('entidade', '=', 'certificados_digitais').orderBy('id', 'desc').executeTakeFirstOrThrow(),
+    );
+    assert.ok(!JSON.stringify(logCert.depois).includes('segredo1') && !JSON.stringify(logCert.depois).includes('v1:'), 'log sem segredo');
+
+    // Tabelas fiscais (compartilhadas): IBPT por UF e cClassTrib (usa o certificado de um cliente ativo)
+    const { createServer: criarHttp } = await import('node:http');
+    let chamadasIbpt = 0;
+    // SPED falso: arquivos em Windows-1252 com CRLF, como o oficial
+    const latin1 = (texto: string) => Buffer.from(texto.replace(/\n/g, '\r\n'), 'latin1');
+    const { createHash } = await import('node:crypto');
+    const arquivo = (versao: string, texto: () => string) => ({ versao, conteudo: () => latin1(texto()), hash: () => createHash('sha1').update(latin1(texto())).digest('hex').toUpperCase() });
+    let cfopTexto = 'versão=10 CFOP, DESC_CFOP, DT_INI, DT_FIM\n1102|Compra para comercialização|01012009|\n5102|Venda de mercadoria adquirida ou recebida de terceiros|01012009|\n5999|Outra saída antiga|01012009|31122010\n';
+    const spedArquivos: Record<string, { sistema: string; tipo: string; versao: string; conteudo: () => Buffer; hash: () => string }> = {
+      144: { sistema: 'SpedPisCofins', tipo: 'SPEDPISCOFINS_CFOP', ...arquivo('10', () => cfopTexto) },
+      145: { sistema: 'SpedPisCofins', tipo: 'SPEDPISCOFINS_CST_PIS', ...arquivo('1.0', () => 'versão=1.0 cod|desc\n01|Operação Tributável com Alíquota Básica|01012006|\n50|Operação com Direito a Crédito|01012006|\n99|Outras Operações|01012006|\n') },
+      146: { sistema: 'SpedPisCofins', tipo: 'SPEDPISCOFINS_CST_COFINS', ...arquivo('1.0', () => 'versão=1.0\n01|Operação Tributável com Alíquota Básica|01012006|\n') },
+      130: { sistema: 'SpedFiscal', tipo: 'SIT_TRIB_ICMS', ...arquivo('4', () => 'versão=4\n000|Nacional - Tributada integralmente|01012013|\n000|Nacional - Tributada integralmente (antiga)|01012009|31122012\n') },
+      26: { sistema: 'SpedFiscal', tipo: 'SIT_TRIB_IPI', ...arquivo('1.0', () => 'versão=1.0\n00|Entrada com recuperação de crédito|01012009|\n50|Saída tributada|01012009|\n') },
+    };
+    const spedDownloads: string[] = [];
+    const fonte = criarHttp((req, res) => {
+      const url = new URL(req.url!, 'http://x');
+      if (url.pathname === '/ibpt') {
+        chamadasIbpt++;
+        const uf = url.searchParams.get('uf');
+        if (uf === 'AC') return void res.writeHead(500).end('falha');
+        const item = (codigo: string, ex: string | null, tipo: string, descricao: string) => ({
+          codigo, ex, tipo, descricao, nacionalfederal: '13.45', importadosfederal: '15.45', estadual: '18.00', municipal: '0.00',
+          vigenciainicio: '01/10/2026', vigenciafim: '31/12/2026', versao: '26.2.B', fonte: 'IBPT/empresometro.com.br', uf,
+        });
+        const ncm = chamadasIbpt === 1
+          ? [item('01012100', null, '0', 'Cavalos reprodutores'), item('01012100', '01', '0', 'Cavalos - ex 01'), item('0101', null, '1', 'Serviço'), item('01012100', null, '0', 'Repetido')]
+          : [item('02011000', null, '0', 'Carne bovina')];
+        return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ versao: '26.2.B', uf, total: ncm.length, ncm }));
+      }
+      if (url.pathname === '/sped/WsConsulta/WsConsulta.asmx/consultarVersoesTabelasExternas') {
+        const sistema = url.searchParams.get('codigoSistema')!;
+        const tabelas = Object.entries(spedArquivos)
+          .filter(([, a]) => a.sistema === sistema)
+          .map(([id, a]) => `<tabela id="${id}" tipo="${a.tipo}" desc="x" versao="${a.versao}" dtCriacao="2008-12-23" dtVersao="2026-10-01" hash="${a.hash()}" />`)
+          .join('');
+        const meta = `<?xml version="1.0"?><sistema cod="${sistema}"><tabelas><tabelas_externas>${tabelas}</tabelas_externas></tabelas></sistema>`;
+        const corpo = `<?xml version="1.0" encoding="utf-8"?><RetornoVersoesTabelasExternas><codigoRetorno>101</codigoRetorno><metadadosXml>${meta.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</metadadosXml></RetornoVersoesTabelasExternas>`;
+        return void res.writeHead(200, { 'content-type': 'text/xml' }).end(corpo);
+      }
+      if (url.pathname === '/sped/wsconsulta/obterTabela.ashx') {
+        spedDownloads.push(url.searchParams.get('idTabela')!);
+        const a = spedArquivos[url.searchParams.get('idTabela')!];
+        return void res.writeHead(a ? 200 : 404).end(a ? a.conteudo() : '');
+      }
+      if (url.pathname === '/classtrib') {
+        const csts = [
+          { CST: '000', DescricaoCST: 'Tributação integral', IndIBSCBS: 1, classificacoesTributarias: [
+            { cClassTrib: '000001', DescricaoClassTrib: 'Situações tributadas integralmente', pRedIBS: 0, pRedCBS: 0, TipoAliquota: 'Padrão', IndNFe: 1, IndNFCe: 1, InicioVigencia: '2026-01-01T00:00:00', FimVigencia: null, Link: 'https://x' },
+          ] },
+          { CST: '200', DescricaoCST: 'Alíquota reduzida', classificacoesTributarias: [
+            { cClassTrib: '200003', DescricaoClassTrib: 'Redução de 60%', pRedIBS: 60, pRedCBS: 60, TipoAliquota: 'Uniforme setorial', IndNFe: 1, IndNFCe: 0, InicioVigencia: '2026-01-01' },
+          ] },
+        ];
+        return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(csts));
+      }
+      res.writeHead(404).end();
+    }).listen(0);
+    await new Promise((r) => fonte.once('listening', r));
+    const urlsOriginais = { IBPT_URL: env.IBPT_URL, CCLASSTRIB_URL: env.CCLASSTRIB_URL, SPED_URL: env.SPED_URL };
+    env.IBPT_URL = `http://127.0.0.1:${(fonte.address() as AddressInfo).port}/ibpt`;
+    env.CCLASSTRIB_URL = `http://127.0.0.1:${(fonte.address() as AddressInfo).port}/classtrib`;
+    env.SPED_URL = `http://127.0.0.1:${(fonte.address() as AddressInfo).port}/sped`;
+    try {
+      const sit = await chamar('GET', '/plataforma/tabelas-fiscais', master);
+      assert.equal(sit.status, 200, JSON.stringify(sit.corpo));
+      assert.equal(sit.corpo.ibpt.length, 27);
+      assert.equal(sit.corpo.ibpt.find((u: { uf: string }) => u.uf === 'BA').sincronizadoEm, null);
+      assert.equal((await chamar('POST', '/plataforma/tabelas-fiscais/ibpt/BA/sincronizar', operador)).status, 403, 'só master');
+      assert.equal((await chamar('POST', '/plataforma/tabelas-fiscais/ibpt/XX/sincronizar', master)).status, 400);
+
+      const ba = await chamar('POST', '/plataforma/tabelas-fiscais/ibpt/ba/sincronizar', master);
+      assert.equal(ba.status, 200, JSON.stringify(ba.corpo));
+      const linhaBa = ba.corpo.ibpt.find((u: { uf: string }) => u.uf === 'BA');
+      assert.equal(linhaBa.total, 3, 'chave (código, ex, tipo) sem duplicar');
+      assert.equal(linhaBa.versao, '26.2.B');
+      assert.equal(linhaBa.vigenciaFim, '2026-12-31');
+      assert.ok(linhaBa.sincronizadoEm && linhaBa.sincronizadoPor);
+      await chamar('POST', '/plataforma/tabelas-fiscais/ibpt/SP/sincronizar', master);
+
+      // Nova sincronização: a tabela anterior do estado é apagada (fica só a nova); os outros estados não mudam
+      const ba2 = await chamar('POST', '/plataforma/tabelas-fiscais/ibpt/BA/sincronizar', master);
+      assert.equal(ba2.corpo.ibpt.find((u: { uf: string }) => u.uf === 'BA').total, 1);
+      // Sempre a UF do cadastro da empresa (BA); UF na URL é ignorada
+      const erpBa = await chamar('GET', '/tabelas-fiscais/ibpt?uf=SP', tokA);
+      assert.equal(erpBa.corpo.uf, 'BA');
+      assert.equal(erpBa.status, 200, JSON.stringify(erpBa.corpo));
+      assert.deepEqual(erpBa.corpo.itens.map((i: { codigo: string }) => i.codigo), ['02011000']);
+      assert.equal(erpBa.corpo.itens[0].nacionalFederal, 13.45);
+
+      // Falha da fonte: 502, erro registrado e a tabela anterior fica intacta
+      const falha = await chamar('POST', '/plataforma/tabelas-fiscais/ibpt/AC/sincronizar', master);
+      assert.equal(falha.status, 502);
+      const sitAc = (await chamar('GET', '/plataforma/tabelas-fiscais', master)).corpo.ibpt.find((u: { uf: string }) => u.uf === 'AC');
+      assert.match(sitAc.erro, /500/);
+
+      // cClassTrib: sem certificado de cliente → 400; com certificado válido de cliente ativo → sincroniza
+      assert.equal((await chamar('DELETE', '/certificado', tokA)).status, 204);
+      const semCert = await chamar('POST', '/plataforma/tabelas-fiscais/cclasstrib/sincronizar', master);
+      assert.equal(semCert.status, 400, JSON.stringify(semCert.corpo));
+      assert.match(semCert.corpo.erro, /certificado/);
+      assert.equal((await chamar('PUT', '/certificado', tokA, { nome: 'empresa-a.pfx', arquivo: certA, senha: 'segredo1' })).status, 200);
+      const cc = await chamar('POST', '/plataforma/tabelas-fiscais/cclasstrib/sincronizar', master);
+      assert.equal(cc.status, 200, JSON.stringify(cc.corpo));
+      assert.equal(cc.corpo.cclasstrib.total, 2);
+      assert.equal(cc.corpo.cclasstrib.erro, '', 'sucesso limpa o erro anterior');
+      const erpCc = await chamar('GET', '/tabelas-fiscais/cclasstrib', tokB2);
+      assert.equal(erpCc.status, 200);
+      const reduzida = erpCc.corpo.itens.find((i: { codigo: string }) => i.codigo === '200003');
+      assert.equal(reduzida.cst, '200');
+      assert.equal(reduzida.pRedIbs, 60);
+      assert.equal(reduzida.indNfce, false);
+      assert.equal(erpCc.corpo.itens.find((i: { codigo: string }) => i.codigo === '000001').inicioVigencia, '2026-01-01');
+      assert.equal((await chamar('POST', '/plataforma/tabelas-fiscais/cclasstrib/sincronizar', master)).corpo.cclasstrib.total, 2, 'nova sincronização substitui, sem duplicar');
+
+      // SPED: CFOP e CSTs (todas de uma vez baixam só o que mudou; uma só sempre baixa) e CSOSN fixo da migração
+      const csosn = await chamar('GET', '/tabelas-fiscais/codigos/csosn', tokA);
+      assert.equal(csosn.corpo.length, 10);
+      assert.equal((await chamar('POST', '/plataforma/tabelas-fiscais/sped/sincronizar', operador)).status, 403, 'só master');
+      const todas = await chamar('POST', '/plataforma/tabelas-fiscais/sped/sincronizar', master);
+      assert.equal(todas.status, 200, JSON.stringify(todas.corpo));
+      assert.deepEqual(todas.corpo.atualizadas, ['CFOP', 'CST ICMS', 'CST IPI', 'CST PIS', 'CST COFINS']);
+      assert.deepEqual(todas.corpo.falhas, []);
+      const cfopSinc = todas.corpo.situacao.sped.find((x: { tabela: string }) => x.tabela === 'cfop');
+      assert.equal(cfopSinc.total, 3);
+      assert.equal(cfopSinc.versao, '10');
+      assert.equal(cfopSinc.versaoData, '2026-10-01');
+      assert.equal(todas.corpo.situacao.csosn.total, 10);
+
+      const cfopSaida = await chamar('GET', '/tabelas-fiscais/codigos/cfop?uso=saida', tokB2);
+      assert.deepEqual(cfopSaida.corpo.map((c: { codigo: string }) => c.codigo), ['5102'], 'só saídas vigentes');
+      assert.equal(cfopSaida.corpo[0].descricao, 'Venda de mercadoria adquirida ou recebida de terceiros', 'acentos do Windows-1252');
+      assert.equal((await chamar('GET', '/tabelas-fiscais/codigos/cfop?todos=true', tokA)).corpo.length, 3);
+      const pisSaida = await chamar('GET', '/tabelas-fiscais/codigos/cst_pis?uso=saida', tokA);
+      assert.deepEqual(pisSaida.corpo.map((c: { codigo: string }) => c.codigo), ['01', '99'], 'PIS: 01-49 saída e 99 nos dois sentidos');
+      assert.deepEqual((await chamar('GET', '/tabelas-fiscais/codigos/cst_ipi?uso=saida', tokA)).corpo.map((c: { codigo: string }) => c.codigo), ['50']);
+      const icms = await chamar('GET', '/tabelas-fiscais/codigos/cst_icms', tokA);
+      assert.equal(icms.corpo.length, 1, 'um código por linha: a vigência atual');
+      assert.equal(icms.corpo[0].descricao, 'Nacional - Tributada integralmente');
+      assert.equal((await chamar('GET', '/tabelas-fiscais/codigos/ncm', tokA)).status, 400);
+
+      // Sem mudança de versão nada é baixado; CFOP com versão nova substitui a tabela inteira
+      spedDownloads.length = 0;
+      const semMudanca = await chamar('POST', '/plataforma/tabelas-fiscais/sped/sincronizar', master);
+      assert.deepEqual(semMudanca.corpo.atualizadas, []);
+      assert.deepEqual(spedDownloads, []);
+      cfopTexto = 'versão=11\n5102|Venda de mercadoria adquirida ou recebida de terceiros|01012009|\n';
+      const mudou = await chamar('POST', '/plataforma/tabelas-fiscais/sped/sincronizar', master);
+      assert.deepEqual(mudou.corpo.atualizadas, ['CFOP']);
+      assert.deepEqual(spedDownloads, ['144']);
+      assert.equal((await chamar('GET', '/tabelas-fiscais/codigos/cfop?todos=true', tokA)).corpo.length, 1, 'tabela anterior apagada');
+      // Forçar uma tabela baixa mesmo sem mudança
+      const forcada = await chamar('POST', '/plataforma/tabelas-fiscais/sped/cst_ipi/sincronizar', master);
+      assert.deepEqual(forcada.corpo.atualizadas, ['CST IPI']);
+      assert.equal((await chamar('POST', '/plataforma/tabelas-fiscais/sped/csosn/sincronizar', master)).status, 400, 'CSOSN não vem do SPED');
+      // Hash diferente do publicado: recusa e mantém a tabela
+      const original = spedArquivos[26].hash;
+      spedArquivos[26].hash = () => 'A'.repeat(40);
+      const hashErrado = await chamar('POST', '/plataforma/tabelas-fiscais/sped/cst_ipi/sincronizar', master);
+      assert.equal(hashErrado.status, 502);
+      assert.match(hashErrado.corpo.erro, /hash/);
+      spedArquivos[26].hash = original;
+      assert.equal((await chamar('GET', '/tabelas-fiscais/codigos/cst_ipi', tokA)).corpo.length, 2);
+    } finally {
+      fonte.close();
+      Object.assign(env, urlsOriginais);
+    }
+
+    assert.equal((await chamar('DELETE', '/certificado', tokA)).status, 204);
+    assert.equal((await chamar('GET', '/certificado', tokA)).corpo.configurado, false);
+  });
+
+  await passo('ERP: usuários e perfis de acesso (só administrador; limite do plano; sempre um administrador)', async () => {
+    const perfis = (await chamar('GET', '/usuarios/perfis', tokA)).corpo as { id: string; nome: string; administrador: boolean; usuarios: number }[];
+    assert.deepEqual(perfis.map((p) => p.nome), ['Administrador'], 'empresa nova: só o perfil Administrador');
+    const admin = perfis.find((p) => p.administrador)!;
+    assert.equal(admin.nome, 'Administrador');
+    assert.equal(admin.usuarios, 1, 'o administrador da empresa já vinculado');
+    const lista = (await chamar('GET', '/usuarios', tokA)).corpo;
+    assert.equal(lista.length, 1);
+    assert.equal(lista[0].voce, true);
+
+    const novoPerfil = await chamar('POST', '/usuarios/perfis', tokA, { nome: 'Estoquista', permissoes: ['cad.estoque', 'rel.estoque'] });
+    assert.equal(novoPerfil.status, 201, JSON.stringify(novoPerfil.corpo));
+    const vendedor = (await chamar('POST', '/usuarios/perfis', tokA, { nome: 'Vendedor Júnior', permissoes: ['vendas.vendas', 'cad.clientes'] })).corpo;
+    assert.equal((await chamar('POST', '/usuarios/perfis', tokA, { nome: 'estoquista', permissoes: [] })).status, 409, 'nome repetido');
+    assert.equal((await chamar('GET', '/usuarios/perfis', tokA)).corpo.length, 3, 'os perfis padrão não voltam');
+    assert.equal((await chamar('PUT', `/usuarios/perfis/${admin.id}`, tokA, { nome: 'X', permissoes: [] })).status, 400, 'Administrador não se edita');
+
+    const base = { nome: 'Vendedor A', usuario: 'vend.a', email: 'vend@a.com', perfilAcessoId: vendedor.id };
+    const loginDeOutra = await chamar('POST', '/usuarios', tokA, { ...base, usuario: 'adm.b' });
+    assert.equal(loginDeOutra.status, 409);
+    assert.ok(loginDeOutra.corpo.campos.usuario, 'login é único no sistema todo');
+    const criado = await chamar('POST', '/usuarios', tokA, base);
+    assert.equal(criado.status, 201, JSON.stringify(criado.corpo));
+    assert.equal(criado.corpo.emailBoasVindas, 'enviado');
+    assert.equal(criado.corpo.usuario.perfilNome, 'Vendedor Júnior');
+    const senhaVend = senhaDoUltimoEmail();
+    const tokVend = (await chamar('POST', '/auth/login', undefined, { usuario: 'vend.a', senha: senhaVend })).corpo.token;
+    assert.ok(tokVend, 'o novo usuário entra com a senha do e-mail');
+    assert.equal((await chamar('GET', '/usuarios', tokVend)).status, 403, 'só administrador');
+
+    // Plano Básico: até 2 usuários ativos
+    const terceiro = await chamar('POST', '/usuarios', tokA, { ...base, usuario: 'outro.a', email: 'outro@a.com' });
+    assert.equal(terceiro.status, 409);
+    assert.match(terceiro.corpo.erro, /até 2 usuário/);
+
+    const eu = lista[0];
+    assert.equal((await chamar('PUT', `/usuarios/${eu.id}`, tokA, { nome: eu.nome, usuario: eu.usuario, email: eu.email, perfilAcessoId: admin.id, ativo: false })).status, 400, 'não se inativa');
+    assert.equal(
+      (await chamar('PUT', `/usuarios/${eu.id}`, tokA, { nome: eu.nome, usuario: eu.usuario, email: eu.email, perfilAcessoId: vendedor.id, ativo: true })).status,
+      400,
+      'a empresa não pode ficar sem administrador',
+    );
+    const redef = await chamar('POST', `/usuarios/${criado.corpo.usuario.id}/redefinir-senha`, tokA);
+    assert.equal(redef.status, 200, JSON.stringify(redef.corpo));
+    assert.equal(emailsEmConsole.at(-1)!.para, 'vend@a.com');
+    assert.equal((await chamar('DELETE', `/usuarios/perfis/${vendedor.id}`, tokA)).status, 409, 'perfil em uso');
+    assert.equal((await chamar('DELETE', `/usuarios/${eu.id}`, tokA)).status, 400, 'não se exclui');
+    assert.equal((await chamar('DELETE', `/usuarios/${criado.corpo.usuario.id}`, tokA)).status, 204);
+    // Outra empresa só enxerga os próprios usuários (RLS)
+    const tokDeB = (await chamar('POST', '/auth/login', undefined, { usuario: 'adm.b', senha: senhas.b })).corpo.token;
+    const deB = (await chamar('GET', '/usuarios', tokDeB)).corpo as { usuario: string }[];
+    assert.deepEqual(deB.map((x) => x.usuario), ['adm.b']);
+  });
+
+  await passo('ERP: contas financeiras e formas de pagamento (padrão da empresa nova, vínculos e regras)', async () => {
+    type Conta = { id: string; nome: string; tipo: string; sistema: string; padrao: boolean; ativo: boolean; formasPagamento: number; saldoInicial: number; inicio: string };
+    type Forma = { id: string; nome: string; meioNfe: string; contaEfetivaNome: string; contaEfetivaId: string; usaContaPadrao: boolean; sistema: boolean };
+    const contas = async (tok = tokA) => (await chamar('GET', '/contas-financeiras', tok)).corpo as Conta[];
+    const formas = async (tok = tokA) => (await chamar('GET', '/formas-pagamento', tok)).corpo as Forma[];
+
+    // Empresa nova já vem com conta padrão, caixa (gaveta) e cofre; Dinheiro cai no caixa, o resto na padrão
+    const iniciais = await contas();
+    // Empresa nova: sem conta corrente (pede os dados do banco); o Cofre é a conta padrão
+    assert.deepEqual(iniciais.map((c) => c.nome).sort(), ['Caixa Diário', 'Cofre']);
+    const caixa = iniciais.find((c) => c.sistema === 'caixa')!;
+    const padrao = iniciais.find((c) => c.padrao)!;
+    assert.equal(caixa.tipo, 'caixinha');
+    assert.equal(iniciais.find((c) => c.sistema === 'cofre')!.tipo, 'cofre', 'empresa nova: Cofre é do tipo cofre');
+    assert.equal(padrao.nome, 'Cofre');
+    assert.equal(padrao.sistema, 'cofre');
+    const fs1 = await formas();
+    assert.equal(fs1.length, 21);
+    const dinheiro = fs1.find((f) => f.nome === 'Dinheiro')!;
+    assert.equal((dinheiro as Forma & { geraQuitado: boolean }).geraQuitado, true, 'empresa nova: Dinheiro já gera quitado');
+    assert.equal((dinheiro as Forma & { maxParcelas: number }).maxParcelas, 1, 'Dinheiro só à vista');
+    assert.equal(dinheiro.meioNfe, '01');
+    assert.equal(dinheiro.contaEfetivaNome, 'Caixa Diário');
+    const pix = fs1.find((f) => f.nome === 'Pix')!;
+    assert.equal(pix.meioNfe, '17');
+    assert.ok(!pix.usaContaPadrao, 'empresa nova: as formas nascem ligadas ao Cofre (não "conta padrão")');
+    assert.equal(pix.contaEfetivaNome, 'Cofre');
+    assert.equal((await contas(tokB)).length, 2, 'empresa B tem as próprias (Caixa e Cofre)');
+
+    // Validações por tipo e data
+    const semBanco = await chamar('POST', '/contas-financeiras', tokA, { tipo: 'corrente', nome: 'Inter', inicio: '2026-01-01' });
+    assert.equal(semBanco.status, 400);
+    assert.ok(semBanco.corpo.campos.banco && semBanco.corpo.campos.modalidade);
+    const futura = await chamar('POST', '/contas-financeiras', tokA, { tipo: 'caixinha', nome: 'Futura', inicio: '2999-01-01' });
+    assert.equal(futura.status, 400);
+    assert.ok(futura.corpo.campos.inicio);
+
+    // Conta corrente nova como padrão: a anterior deixa de ser e o Pix passa a cair nela
+    const inter = await chamar('POST', '/contas-financeiras', tokA, {
+      tipo: 'corrente', nome: 'Banco Inter', banco: 'Banco Inter', agencia: '0001', conta: '12345-6', modalidade: 'PJ', padrao: true, inicio: '2026-01-01', saldoInicial: 1500.5,
+    });
+    assert.equal(inter.status, 201, JSON.stringify(inter.corpo));
+    assert.equal(inter.corpo.saldoInicial, 1500.5);
+    assert.equal(inter.corpo.inicio, '2026-01-01');
+    const depois = await contas();
+    assert.deepEqual(depois.filter((c) => c.padrao).map((c) => c.nome), ['Banco Inter']);
+    assert.equal((await formas()).find((f) => f.nome === 'Pix')!.contaEfetivaNome, 'Cofre', 'ligada ao Cofre: não muda com a conta padrão');
+    assert.equal((await chamar('POST', '/contas-financeiras', tokA, { tipo: 'caixinha', nome: 'banco inter', inicio: '2026-01-01' })).status, 409, 'nome repetido');
+    assert.equal((await contas(tokB)).some((c) => c.nome === 'Banco Inter'), false, 'outra empresa não vê');
+
+    // Contas do caixa e a padrão são protegidas
+    assert.equal((await chamar('PUT', `/contas-financeiras/${caixa.id}`, tokA, { tipo: 'caixinha', nome: 'Caixa', inicio: '2026-01-01', ativo: false })).status, 400);
+    const renomeia = await chamar('PUT', `/contas-financeiras/${caixa.id}`, tokA, { tipo: 'caixinha', nome: 'Caixa da loja', inicio: '2026-01-01', saldoInicial: 50 });
+    assert.equal(renomeia.status, 200, JSON.stringify(renomeia.corpo));
+    assert.equal(renomeia.corpo.sistema, 'caixa');
+    assert.equal((await chamar('DELETE', `/contas-financeiras/${caixa.id}`, tokA)).status, 400);
+    assert.equal((await chamar('DELETE', `/contas-financeiras/${inter.corpo.id}`, tokA)).status, 400, 'padrão não se exclui');
+
+    // Forma nova ligada a uma conta de recebimento; a conta não se exclui enquanto a forma apontar para ela
+    const stone = await chamar('POST', '/contas-financeiras', tokA, { tipo: 'recebimento', nome: 'Stone', empresaRecebimento: 'Stone', inicio: '2026-01-01' });
+    assert.equal(stone.status, 201, JSON.stringify(stone.corpo));
+    const maquininha = await chamar('POST', '/formas-pagamento', tokA, { nome: 'Cartão na maquininha', meioNfe: '03', contaFinanceiraId: stone.corpo.id });
+    assert.equal(maquininha.status, 201, JSON.stringify(maquininha.corpo));
+    assert.equal(maquininha.corpo.contaEfetivaNome, 'Stone');
+    // Regras da forma: gravam; quem não manda (ativar/inativar) mantém; ?pos=1 lista só as da maquininha
+    const regras = { prazoDias: 30, maxParcelas: 10, taxaAdministrativa: 3.49, geraQuitado: true, ocultarVenda: false, permitePos: true, ocultarCardapio: true };
+    const comRegras = await chamar('PUT', `/formas-pagamento/${maquininha.corpo.id}`, tokA, { nome: 'Cartão na maquininha', meioNfe: '03', contaFinanceiraId: stone.corpo.id, ...regras });
+    assert.equal(comRegras.status, 200, JSON.stringify(comRegras.corpo));
+    assert.deepEqual(
+      Object.fromEntries(Object.keys(regras).map((k) => [k, comRegras.corpo[k]])),
+      regras,
+    );
+    const semRegras = await chamar('PUT', `/formas-pagamento/${maquininha.corpo.id}`, tokA, { nome: 'Cartão na maquininha', meioNfe: '03', contaFinanceiraId: stone.corpo.id, ativo: true });
+    assert.equal(semRegras.corpo.prazoDias, 30, 'sem as regras no corpo, mantém');
+    assert.equal((await chamar('PUT', `/formas-pagamento/${maquininha.corpo.id}`, tokA, { nome: 'Cartão na maquininha', meioNfe: '03', maxParcelas: 0 })).status, 400, 'mínimo 1 parcela');
+    assert.deepEqual(
+      ((await chamar('GET', '/formas-pagamento?pos=1', tokA)).corpo as { nome: string }[]).map((f) => f.nome),
+      ['Cartão na maquininha'],
+    );
+    assert.equal((await chamar('POST', '/formas-pagamento', tokA, { nome: 'X', meioNfe: '77' })).status, 400, 'meio NF-e inválido');
+    assert.equal((await chamar('POST', '/formas-pagamento', tokA, { nome: 'dinheiro', meioNfe: '01' })).status, 409, 'nome repetido');
+    const cartao = await chamar('POST', '/contas-financeiras', tokA, {
+      tipo: 'cartao', nome: 'Cartão Inter', inicio: '2026-01-01', cartao: { ultimos4: '1234', bandeira: 'Visa', emissor: 'Banco Inter', contaPagamento: inter.corpo.id, fechamento: 5, vencimento: 12 },
+    });
+    assert.equal(cartao.status, 201, JSON.stringify(cartao.corpo));
+    assert.equal(cartao.corpo.cartao.vencimento, '12');
+    assert.equal((await chamar('PUT', `/formas-pagamento/${maquininha.corpo.id}`, tokA, { nome: 'Cartão na maquininha', meioNfe: '03', contaFinanceiraId: cartao.corpo.id })).status, 400, 'não cai em cartão de crédito');
+    const excluirStone = await chamar('DELETE', `/contas-financeiras/${stone.corpo.id}`, tokA);
+    assert.equal(excluirStone.status, 409);
+    assert.match(excluirStone.corpo.erro, /Cartão na maquininha/);
+    assert.equal((await chamar('DELETE', `/contas-financeiras/${inter.corpo.id}/x`, tokA)).status, 404);
+    assert.equal((await chamar('DELETE', `/formas-pagamento/${dinheiro.id}`, tokA)).status, 400, 'forma padrão só inativa');
+    assert.equal((await chamar('DELETE', `/formas-pagamento/${maquininha.corpo.id}`, tokA)).status, 204);
+    assert.equal((await chamar('DELETE', `/contas-financeiras/${stone.corpo.id}`, tokA)).status, 204);
+    // Volta a conta padrão original pelo atalho
+    const volta = await chamar('POST', `/contas-financeiras/${padrao.id}/padrao`, tokA);
+    assert.equal(volta.status, 200);
+    assert.equal((volta.corpo as Conta[]).find((c) => c.padrao)!.nome, 'Cofre');
+    assert.equal((await chamar('POST', `/contas-financeiras/${cartao.corpo.id}/padrao`, tokA)).status, 400, 'cartão não é padrão');
+    assert.equal((await chamar('GET', '/formas-pagamento/meios-nfe', tokA)).corpo.length, 19);
+  });
+
+  await passo('ERP: categorias financeiras (plano padrão da empresa nova, árvore, migração e operações padrão)', async () => {
+    type Cat = { id: string; nome: string; tipo: 'receita' | 'despesa'; paiId: string | null; dre: boolean };
+    const lista = async (tok = tokA) => (await chamar('GET', '/categorias-financeiras', tok)).corpo as Cat[];
+    const cats = await lista();
+    assert.equal(cats.filter((c) => c.tipo === 'receita').length, 17, '3 grupos + 13 subcategorias + Sobra de caixa');
+    assert.equal(cats.filter((c) => c.tipo === 'despesa').length, 125, '14 grupos + 110 subcategorias + Quebra de caixa');
+    assert.ok(cats.every((c) => c.dre));
+    const grupo = (nome: string) => cats.find((c) => c.nome.startsWith(nome) && !c.paiId)!;
+    const sub = (nome: string) => cats.find((c) => c.nome === nome && c.paiId)!;
+    const adm = grupo('4.05');
+    assert.equal(sub('Aluguel').paiId, grupo('4.07').id);
+    const padrao = (await chamar('GET', '/categorias-financeiras/padrao', tokA)).corpo as { id: string; categoriaId: string }[];
+    assert.equal(padrao.length, 15, '13 operações + quebra e sobra de caixa');
+    assert.equal(padrao.find((v) => v.id === 'quebra-caixa')!.categoriaId, sub('Quebra de caixa').id);
+    assert.equal(padrao.find((v) => v.id === 'juros-pagos')!.categoriaId, sub('Juros pagos').id);
+    assert.equal((await lista(tokB)).some((c) => c.id === adm.id), false, 'cada empresa tem o seu plano');
+
+    // Criar: dentro de um grupo; descrição repetida no mesmo nível e pai de outro tipo são recusados
+    const nova = await chamar('POST', '/categorias-financeiras', tokA, { tipo: 'despesa', nome: 'Software de gestão', paiId: adm.id });
+    assert.equal(nova.status, 201, JSON.stringify(nova.corpo));
+    assert.equal(nova.corpo.dre, false);
+    assert.equal((await chamar('POST', '/categorias-financeiras', tokA, { tipo: 'despesa', nome: 'software DE gestão', paiId: adm.id })).status, 409);
+    assert.equal((await chamar('POST', '/categorias-financeiras', tokA, { tipo: 'receita', nome: 'X', paiId: adm.id })).status, 400, 'pai de outro tipo');
+    const neta = await chamar('POST', '/categorias-financeiras', tokA, { tipo: 'despesa', nome: 'ERP', paiId: nova.corpo.id });
+    assert.equal(neta.status, 201);
+    // Editar: não pode ficar dentro de si mesma; grupo do DRE não renomeia
+    assert.equal((await chamar('PUT', `/categorias-financeiras/${nova.corpo.id}`, tokA, { nome: 'Software de gestão', paiId: neta.corpo.id })).status, 400);
+    assert.equal((await chamar('PUT', `/categorias-financeiras/${adm.id}`, tokA, { nome: 'Outro nome', paiId: null })).status, 400);
+    const renomeia = await chamar('PUT', `/categorias-financeiras/${nova.corpo.id}`, tokA, { nome: 'Sistemas', paiId: adm.id });
+    assert.equal(renomeia.corpo.nome, 'Sistemas');
+    // Excluir: as de dentro sobem um nível; categoria do DRE e categoria padrão pedem migração
+    assert.equal((await chamar('DELETE', `/categorias-financeiras/${nova.corpo.id}`, tokA)).status, 204);
+    assert.equal((await lista()).find((c) => c.id === neta.corpo.id)!.paiId, adm.id, 'subiu um nível');
+    assert.equal((await chamar('DELETE', `/categorias-financeiras/${sub('Aluguel').id}`, tokA)).status, 409, 'DRE');
+    // Migrar "Juros pagos" (padrão de uma operação) para a nova: a operação passa a usar a nova
+    assert.equal((await chamar('POST', `/categorias-financeiras/${sub('Juros pagos').id}/migrar`, tokA, { para: adm.id })).status, 400, 'destino no 1º nível');
+    assert.equal((await chamar('POST', `/categorias-financeiras/${sub('Juros pagos').id}/migrar`, tokA, { para: neta.corpo.id })).status, 204);
+    const depois = (await chamar('GET', '/categorias-financeiras/padrao', tokA)).corpo as { id: string; categoriaId: string }[];
+    assert.equal(depois.find((v) => v.id === 'juros-pagos')!.categoriaId, neta.corpo.id);
+    assert.equal((await lista()).some((c) => c.nome === 'Juros pagos'), false);
+    // Configurar categorias padrão
+    const salvo = await chamar('PUT', '/categorias-financeiras/padrao', tokA, [{ operacao: 'tarifas', categoriaId: neta.corpo.id }]);
+    assert.equal(salvo.status, 200, JSON.stringify(salvo.corpo));
+    assert.equal(salvo.corpo.find((v: { id: string }) => v.id === 'tarifas').categoriaId, neta.corpo.id);
+    assert.equal((await chamar('PUT', '/categorias-financeiras/padrao', tokA, [{ operacao: 'tarifas', categoriaId: adm.id }])).status, 400, '1º nível não recebe');
+  });
+
+  await passo('ERP: lançamentos (à vista, baixa parcial, parcelado, rateio, período, centro de custo)', async () => {
+    type Parc = { numero: number; valor: number; situacao: string; pago: boolean; valorPago?: number; juros?: number; baixas: { id: string; valor: number }[] };
+    type Lanc = { id: string; valor: number; categoriaId: string; centroId: string; parcelas: Parc[]; pago: boolean; rateios: { valor: number }[] };
+    const cats = (await chamar('GET', '/categorias-financeiras', tokA)).corpo as { id: string; nome: string; tipo: string; paiId: string | null }[];
+    const cat = (nome: string) => cats.find((c) => c.nome === nome && c.paiId)!.id;
+    const grupo = cats.find((c) => c.tipo === 'despesa' && !c.paiId)!.id;
+    const receita = cats.find((c) => c.tipo === 'receita' && c.paiId)!.id;
+    const contas = (await chamar('GET', '/contas-financeiras', tokA)).corpo as { id: string; padrao: boolean }[];
+    const conta = contas.find((c) => c.padrao)!.id;
+    const fornecedor = (await chamar('GET', '/pessoas?papel=fornecedor&situacao=todos', tokA)).corpo.itens[0].id;
+    const base = {
+      tipo: 'despesa', fornecedorId: fornecedor, competencia: '2026-10-05', descricao: 'Aluguel outubro', valor: 100, categoriaId: cat('Aluguel'),
+      contaId: conta, parcelas: [{ numero: 1, vencimento: '2026-10-10', valor: 100 }],
+    };
+
+    const novo = await chamar('POST', '/lancamentos', tokA, base);
+    assert.equal(novo.status, 201, JSON.stringify(novo.corpo));
+    const l = novo.corpo as Lanc;
+    assert.equal(l.parcelas[0].situacao, 'aberto');
+    // Baixa parcial: a parcela fica "parcial" e o restante em aberto
+    const parcial = await chamar('PUT', `/lancamentos/${l.id}`, tokA, { ...base, parcelas: [{ ...base.parcelas[0], baixas: [{ data: '2026-10-10', valor: 40, contaId: conta }] }] });
+    assert.equal(parcial.status, 200, JSON.stringify(parcial.corpo));
+    assert.equal(parcial.corpo.parcelas[0].situacao, 'parcial');
+    assert.equal(parcial.corpo.parcelas[0].pago, false);
+    assert.equal(parcial.corpo.parcelas[0].valorPago, 40);
+    // Segunda baixa quita, com juros
+    const b1 = parcial.corpo.parcelas[0].baixas[0];
+    const quitada = await chamar('PUT', `/lancamentos/${l.id}`, tokA, {
+      ...base,
+      parcelas: [{ ...base.parcelas[0], baixas: [b1, { data: '2026-10-20', valor: 60, juros: 5, contaId: conta }] }],
+    });
+    assert.equal(quitada.corpo.parcelas[0].situacao, 'pago');
+    assert.equal(quitada.corpo.pago, true);
+    assert.equal(quitada.corpo.parcelas[0].juros, 5);
+    assert.equal(quitada.corpo.parcelas[0].baixas[0].id, b1.id, 'baixa existente mantém o id');
+    const demais = await chamar('PUT', `/lancamentos/${l.id}`, tokA, { ...base, parcelas: [{ ...base.parcelas[0], baixas: [{ data: '2026-10-10', valor: 150, contaId: conta }] }] });
+    assert.equal(demais.status, 400, 'não paga mais que a parcela');
+
+    // Saldo realizado antes de uma data (baixas de 10/10: -40 e de 20/10: -65 com juros) e período por movimento
+    const saldo = async (ate: string) => ((await chamar('GET', `/financeiro/saldos?ate=${ate}`, tokA)).corpo as { contaId: string; saldo: number }[]).find((x) => x.contaId === conta)!.saldo;
+    assert.equal(await saldo('2026-10-10'), 0, 'a baixa do próprio dia não entra');
+    assert.equal(await saldo('2026-10-11'), -40);
+    assert.equal(await saldo('2026-10-21'), -105);
+    const porVenc = (await chamar('GET', '/lancamentos?de=2026-10-20&ate=2026-10-20', tokA)).corpo as Lanc[];
+    const porMov = (await chamar('GET', '/lancamentos?de=2026-10-20&ate=2026-10-20&campo=movimento', tokA)).corpo as Lanc[];
+    assert.equal(porVenc.some((x) => x.id === l.id), false, 'vence em 10/10');
+    assert.equal(porMov.some((x) => x.id === l.id), true, 'mas foi pago em 20/10');
+    assert.equal(((await chamar('GET', '/lancamentos?de=2026-10-05&ate=2026-10-05&campo=competencia', tokA)).corpo as Lanc[]).some((x) => x.id === l.id), true);
+    const uso = (await chamar('GET', '/financeiro/uso', tokA)).corpo as { contas: string[]; categorias: string[] };
+    assert.ok(uso.contas.includes(conta) && uso.categorias.includes(cat('Aluguel')), JSON.stringify(uso));
+    assert.deepEqual((await chamar('GET', '/financeiro/uso', tokB)).corpo, { contas: [], categorias: [], centros: [] });
+
+    // Validações: soma das parcelas, rateio, categoria (grupo / outro tipo)
+    assert.equal((await chamar('POST', '/lancamentos', tokA, { ...base, valor: 300, parcelamento: 3, parcelas: [{ numero: 1, vencimento: '2026-11-10', valor: 100 }] })).status, 400);
+    const tres = await chamar('POST', '/lancamentos', tokA, {
+      ...base, descricao: 'Equipamento 3x', valor: 300, parcelamento: 3,
+      parcelas: ['2026-11-10', '2026-12-10', '2027-01-10'].map((vencimento, i) => ({ numero: i + 1, vencimento, valor: 100 })),
+    });
+    assert.equal((await chamar('POST', '/lancamentos', tokA, { ...base, parcelas: [{ numero: 1, vencimento: '2026-02-30', valor: 100 }] })).status, 400, 'data que não existe');
+    assert.equal(tres.status, 201, JSON.stringify(tres.corpo));
+    assert.equal(tres.corpo.parcelas.length, 3);
+    assert.equal((await chamar('POST', '/lancamentos', tokA, { ...base, categoriaId: grupo })).status, 400, 'grupo do 1º nível');
+    assert.equal((await chamar('POST', '/lancamentos', tokA, { ...base, categoriaId: receita })).status, 400, 'categoria de receita');
+    assert.equal((await chamar('POST', '/lancamentos', tokA, { ...base, rateio: true, rateios: [{ categoriaId: cat('Aluguel'), valor: 30 }] })).status, 400, 'rateio incompleto');
+
+    // Centro de custo + rateio; excluir o centro limpa a referência
+    const centro = await chamar('POST', '/centros-custo', tokA, { nome: 'Loja 1', codigo: 'L1' });
+    assert.equal(centro.status, 201, JSON.stringify(centro.corpo));
+    assert.equal((await chamar('POST', '/centros-custo', tokA, { nome: 'loja 1' })).status, 409);
+    const rateado = await chamar('POST', '/lancamentos', tokA, {
+      ...base, descricao: 'Energia rateada', rateio: true,
+      rateios: [{ categoriaId: cat('Energia Elétrica'), centroId: centro.corpo.id, valor: 70 }, { categoriaId: cat('Aluguel'), valor: 30 }],
+    });
+    assert.equal(rateado.status, 201, JSON.stringify(rateado.corpo));
+    assert.equal(rateado.corpo.categoriaId, cat('Energia Elétrica'), 'categoria = 1ª linha do rateio');
+    assert.deepEqual(rateado.corpo.rateios.map((r: { valor: number }) => r.valor), [70, 30]);
+    assert.equal((await chamar('DELETE', `/centros-custo/${centro.corpo.id}`, tokA)).status, 204);
+    const semCentro = (await chamar('GET', `/lancamentos/${rateado.corpo.id}`, tokA)).corpo;
+    assert.equal(semCentro.rateios[0].centroId, '');
+
+    // Período (vencimento das parcelas) e id gerado pelo front
+    const outubro = (await chamar('GET', '/lancamentos?tipo=despesa&de=2026-10-01&ate=2026-10-31', tokA)).corpo as Lanc[];
+    assert.ok(outubro.some((x) => x.id === l.id) && !outubro.some((x) => x.id === tres.corpo.id));
+    const janeiro = (await chamar('GET', '/lancamentos?de=2027-01-01&ate=2027-01-31', tokA)).corpo as Lanc[];
+    assert.deepEqual(janeiro.map((x) => x.id), [tres.corpo.id]);
+    const idFront = '3f2b6c1e-9a7d-4c2e-8b1a-5d6e7f8a9b0c';
+    assert.equal((await chamar('POST', '/lancamentos', tokA, { ...base, id: idFront, descricao: 'Da compra', origem: 'compra' })).corpo.id, idFront);
+
+    assert.equal((await chamar('GET', '/lancamentos/existe?tipo=despesa', tokA)).corpo.existe, true);
+    assert.equal((await chamar('GET', '/lancamentos/existe?tipo=receita', tokA)).corpo.existe, false);
+    // Migrar a categoria leva os lançamentos junto
+    const migrar = await chamar('POST', `/categorias-financeiras/${cat('Energia Elétrica')}/migrar`, tokA, { para: cat('Aluguel') });
+    assert.equal(migrar.status, 204, JSON.stringify(migrar.corpo));
+    const migrado = (await chamar('GET', `/lancamentos/${rateado.corpo.id}`, tokA)).corpo;
+    assert.equal(migrado.categoriaId, cat('Aluguel'));
+    assert.equal(migrado.rateios[0].categoriaId, cat('Aluguel'));
+
+    // Outra empresa não vê; exclusão em lote
+    assert.equal((await chamar('GET', '/lancamentos', tokB)).corpo.length, 0);
+    assert.equal((await chamar('GET', `/lancamentos/${l.id}`, tokB)).status, 404);
+    const exc = await chamar('DELETE', '/lancamentos', tokA, { ids: [l.id, idFront] });
+    assert.equal(exc.corpo.excluidos, 2);
+    assert.equal((await chamar('GET', `/lancamentos/${l.id}`, tokA)).status, 404);
+  });
+
+  await passo('ERP: frente de caixa (caixas = caixinhas, usuários do caixa, abertura, faturamento à vista, sangria, fechamento)', async () => {
+    type Caixa = { contaId: string; nome: string; permitido: boolean; valorGaveta: number; sessao: { id: string } | null };
+    type Sessao = {
+      id: string;
+      aberta: boolean;
+      conferido: number | null;
+      sistema: number;
+      resumo: { gaveta: number; suprimentos: number; sangrias: number; porGrupo: Record<string, number>; total: number };
+      movimentos: { tipo: string; valor: number }[];
+    };
+    const caixas = async (tok = tokA) => (await chamar('GET', '/caixa', tok)).corpo as Caixa[];
+    const iniciais = await caixas();
+    assert.equal(iniciais.length, 1, 'toda empresa começa com um caixa (a conta de sistema)');
+    const nomeCaixa = iniciais[0].nome;
+    assert.equal(iniciais[0].sessao, null);
+    const gavetaId = iniciais[0].contaId;
+
+    // Operador comum: opera o caixa sem usuários vinculados, não o caixa vinculado só ao administrador
+    const perfil = (await chamar('POST', '/usuarios/perfis', tokA, { nome: 'Operador de caixa', permissoes: ['vendas.vendas'] })).corpo;
+    const criado = await chamar('POST', '/usuarios', tokA, { nome: 'Operador', usuario: 'op.a', email: 'op@a.com', perfilAcessoId: perfil.id });
+    assert.equal(criado.status, 201, JSON.stringify(criado.corpo));
+    const tokOp = (await chamar('POST', '/auth/login', undefined, { usuario: 'op.a', senha: senhaDoUltimoEmail() })).corpo.token;
+    const eu = ((await chamar('GET', '/usuarios', tokA)).corpo as { id: string; voce: boolean }[]).find((u) => u.voce)!;
+    const pdv2 = await chamar('POST', '/contas-financeiras', tokA, { tipo: 'caixinha', nome: 'PDV 2', inicio: '2026-01-01', frenteCaixa: true, usuariosCaixa: [eu.id] });
+    assert.equal(pdv2.status, 201, JSON.stringify(pdv2.corpo));
+    assert.deepEqual(pdv2.corpo.usuariosCaixa, [eu.id]);
+    const doOp = await caixas(tokOp);
+    assert.deepEqual(
+      doOp.map((c) => [c.nome, c.permitido]),
+      [
+        [nomeCaixa, true],
+        ['PDV 2', false],
+      ],
+    );
+    assert.equal((await chamar('POST', '/caixa/abrir', tokOp, { contaId: pdv2.corpo.id, valor: 0 })).status, 403, 'não vinculado ao caixa');
+    // Conta que não é caixinha não vira caixa
+    const corrente = await chamar('POST', '/contas-financeiras', tokA, { tipo: 'corrente', nome: 'Banco X', banco: '001', agencia: '1', conta: '2', modalidade: 'PJ', inicio: '2026-01-01', frenteCaixa: true });
+    assert.equal(corrente.status, 201, JSON.stringify(corrente.corpo));
+    assert.equal(corrente.corpo.frenteCaixa, false);
+
+    // Saldos das contas (realizado até amanhã) para conferir as transferências do caixa
+    const amanha = new Date(Date.now() + 2 * 864e5).toISOString().slice(0, 10);
+    const saldos = async () => Object.fromEntries(((await chamar('GET', `/financeiro/saldos?ate=${amanha}`, tokA)).corpo as { contaId: string; saldo: number }[]).map((x) => [x.contaId, x.saldo]));
+    const cofreId = ((await chamar('GET', '/contas-financeiras', tokA)).corpo as { id: string; sistema: string }[]).find((c) => c.sistema === 'cofre')!.id;
+    // A empresa cadastrou o banco e ligou o Pix a ele: o Pix recebido no caixa cai no banco, não no Cofre
+    const bancoPadrao = await chamar('POST', '/contas-financeiras', tokA, { tipo: 'corrente', nome: 'Banco do caixa', banco: 'Itaú', agencia: '1', conta: '2', modalidade: 'PJ', inicio: '2026-01-01' });
+    assert.equal(bancoPadrao.status, 201, JSON.stringify(bancoPadrao.corpo));
+    const formaPix = ((await chamar('GET', '/formas-pagamento', tokA)).corpo as { id: string; nome: string; meioNfe: string }[]).find((f) => f.nome === 'Pix')!;
+    assert.equal((await chamar('PUT', `/formas-pagamento/${formaPix.id}`, tokA, { nome: 'Pix', meioNfe: formaPix.meioNfe, contaFinanceiraId: bancoPadrao.corpo.id })).status, 200);
+    const antes = await saldos();
+
+    // Abre com R$ 100 (último fechamento 0): suprimento automático; não abre duas vezes
+    const aberta = await chamar('POST', '/caixa/abrir', tokOp, { contaId: gavetaId, valor: 100 });
+    assert.equal(aberta.status, 201, JSON.stringify(aberta.corpo));
+    const sessaoId = (aberta.corpo as Sessao).id;
+    assert.equal((aberta.corpo as Sessao).resumo.suprimentos, 100);
+    assert.equal((aberta.corpo as Sessao).resumo.gaveta, 100);
+    assert.equal((aberta.corpo as Sessao).resumo.total, 100, 'total do caixa = saldo inicial + suprimento');
+    assert.equal((aberta.corpo as Sessao & { valorAbertura: number }).valorAbertura, 100, 'valor contado na abertura');
+    assert.equal((await chamar('POST', '/caixa/abrir', tokA, { contaId: gavetaId, valor: 100 })).status, 409);
+    const inativar = await chamar('PUT', `/contas-financeiras/${gavetaId}`, tokA, { tipo: 'caixinha', nome: nomeCaixa, inicio: '2026-01-01', ativo: false });
+    assert.equal(inativar.status, 400, 'caixa aberto não inativa');
+
+    // Recebimento da OS: à vista em dinheiro cai na gaveta; Pix na conta da forma; parcelado só gera a conta a receber
+    const fs = (await chamar('GET', '/formas-pagamento', tokA)).corpo as { id: string; nome: string; meioNfe: string }[];
+    const formaDe = (meio: string) => fs.find((f) => f.meioNfe === meio)!.id;
+    const cats = (await chamar('GET', '/categorias-financeiras', tokA)).corpo as { id: string; tipo: string; paiId: string | null }[];
+    const receita = cats.find((c) => c.tipo === 'receita' && c.paiId)!.id;
+    const catDespesa = cats.find((c) => c.tipo === 'despesa' && c.paiId)!.id;
+    type Lanc = { id: string; valor: number; parcelas: { numero: number; valor: number; situacao: string; baixas: { contaId: string }[] }[] };
+    const lancamento = async (id: string) => (await chamar('GET', `/lancamentos/${id}`, tokA)).corpo as Lanc;
+    const pg = (meio: string, valor: number, aVista = true, parcelas = [{ vencimento: '2026-10-18', valor }]) => ({ forma: formaDe(meio), aVista, parcelas });
+    const receber = (descricao: string, pagamentos: unknown[], lancamentoId?: string, tok = tokOp, id = sessaoId) =>
+      chamar('POST', `/caixa/sessoes/${id}/receber`, tok, {
+        lancamentoId,
+        cabecalho: { descricao, categoriaId: receita, competencia: '2026-10-18' },
+        pagamentos,
+        origem: 'ordem_servico',
+        origemId: descricao,
+      });
+    const r1 = await receber('Ordem de serviço 1', [pg('01', 50)]);
+    assert.equal(r1.status, 201, JSON.stringify(r1.corpo));
+    const l1 = await lancamento(r1.corpo.lancamentoId);
+    assert.equal(l1.parcelas[0].situacao, 'pago');
+    assert.equal(l1.parcelas[0].baixas[0].contaId, gavetaId, 'dinheiro na gaveta do caixa');
+    const r2 = await receber('Ordem de serviço 2', [pg('17', 30)]);
+    assert.notEqual((await lancamento(r2.corpo.lancamentoId)).parcelas[0].baixas[0].contaId, gavetaId);
+    const r3 = await receber('Ordem de serviço 3', [
+      pg('15', 200, false, [
+        { vencimento: '2026-11-18', valor: 100 },
+        { vencimento: '2026-12-18', valor: 100 },
+      ]),
+    ]);
+    assert.equal(r3.status, 201, JSON.stringify(r3.corpo));
+    assert.deepEqual(
+      (await lancamento(r3.corpo.lancamentoId)).parcelas.map((p) => p.situacao),
+      ['aberto', 'aberto'],
+    );
+    let s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
+    assert.equal(s.resumo.gaveta, 150);
+    assert.equal(s.resumo.porGrupo.pix, 30);
+    assert.equal(s.movimentos.filter((m) => m.tipo === 'recebimento').length, 2, 'parcelado não entra no caixa');
+
+    // OS de R$ 100 com entradas: R$ 20 em dinheiro, depois R$ 30 no Pix; no faturamento, R$ 50 no boleto
+    const e1 = await receber('Ordem de serviço 5', [pg('01', 20)]);
+    const l5 = e1.corpo.lancamentoId as string;
+    assert.equal((await receber('Ordem de serviço 5', [pg('17', 30)], l5)).status, 201);
+    assert.equal((await receber('Ordem de serviço 5', [pg('15', 50, false, [{ vencimento: '2026-11-18', valor: 50 }])], l5)).status, 201);
+    let lanc5 = await lancamento(l5);
+    assert.equal(lanc5.valor, 100);
+    assert.deepEqual(
+      lanc5.parcelas.map((p) => p.situacao),
+      ['pago', 'pago', 'aberto'],
+    );
+    s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
+    assert.equal(s.resumo.gaveta, 170, '150 + 20 em dinheiro');
+    assert.equal(s.resumo.porGrupo.pix, 60, '30 + 30 no Pix');
+    assert.equal(s.resumo.total, 230, 'total do caixa: gaveta 170 + Pix 60 (todas as formas)');
+    type Recs = { pagos: { numero: number; valor: number; caixa: { aberto: boolean } | null; devolvido: unknown }[]; aberto: number };
+    const recs = async (id: string) => (await chamar('GET', `/caixa/recebimentos/${id}`, tokA)).corpo as Recs;
+    assert.deepEqual((await recs(l5)).pagos.map((p) => [p.numero, p.valor, p.caixa?.aberto]), [
+      [1, 20, true],
+      [2, 30, true],
+    ]);
+    assert.equal((await recs(l5)).aberto, 50);
+
+    // Desfaturar: sai só o que está em aberto (o boleto); as entradas pagas continuam
+    const desf = await chamar('POST', `/caixa/desfaturar/${l5}`, tokA);
+    assert.equal(desf.status, 200, JSON.stringify(desf.corpo));
+    lanc5 = await lancamento(l5);
+    assert.equal(lanc5.valor, 50);
+    assert.equal(lanc5.parcelas.length, 2);
+    // Estorno com o caixa do pagamento aberto: o Pix sai do caixa e da conta a receber
+    const est = await chamar('POST', '/caixa/estornar', tokOp, { lancamentoId: l5, numero: 2 });
+    assert.equal(est.status, 200, JSON.stringify(est.corpo));
+    assert.equal(est.corpo.modo, 'removido');
+    assert.equal((await lancamento(l5)).valor, 20);
+    s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
+    assert.equal(s.resumo.porGrupo.pix, 30);
+
+    // Sangria além da gaveta é recusada; estornar o único pagamento (caixa aberto) exclui a conta a receber
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/sangria`, tokOp, { valor: 500 })).status, 400);
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/sangria`, tokOp, { valor: 50, observacao: 'Depósito' })).status, 200);
+    const est1 = await chamar('POST', '/caixa/estornar', tokOp, { lancamentoId: r1.corpo.lancamentoId, numero: 1 });
+    assert.equal(est1.corpo.lancamentoId, null, 'sem pagamentos, a conta a receber sai');
+    assert.equal((await chamar('GET', `/lancamentos/${r1.corpo.lancamentoId}`, tokA)).status, 404);
+    s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
+    assert.equal(s.resumo.gaveta, 70, '100 + 50 + 20 − 50 de sangria − estorno de 50');
+    // Suprimento e sangria viram transferências cofre ⇄ gaveta (extrato e saldo das contas; fora da DRE)
+    const transf = (await chamar('GET', '/financeiro/transferencias', tokA)).corpo as { contaOrigemId: string; contaDestinoId: string; valor: number; descricao: string }[];
+    assert.deepEqual(
+      transf.map((t) => [t.descricao, t.valor, t.contaOrigemId === cofreId ? 'cofre→gaveta' : t.contaDestinoId === cofreId ? 'gaveta→cofre' : '?']),
+      [
+        ['Suprimento de caixa', 100, 'cofre→gaveta'],
+        ['Sangria de caixa', 50, 'gaveta→cofre'],
+      ],
+    );
+    const depois = await saldos();
+    assert.equal(Math.round((depois[cofreId] - antes[cofreId]) * 100) / 100, -50, 'cofre: −100 do suprimento + 50 da sangria');
+    assert.equal(Math.round((depois[gavetaId] - antes[gavetaId]) * 100) / 100, 70, 'gaveta: +100 − 50 + 20 (OS 5)');
+    assert.equal((await chamar('GET', '/financeiro/transferencias', tokB)).corpo.length, 0, 'outra empresa não vê');
+
+    // Fecha com R$ 65 contados; caixa fechado não recebe; reabre com o valor do fechamento sem ajuste
+    const fechada = await chamar('POST', `/caixa/sessoes/${sessaoId}/fechar`, tokOp, { conferido: 65 });
+    assert.equal(fechada.status, 200, JSON.stringify(fechada.corpo));
+    assert.equal((fechada.corpo as Sessao).sistema, 70);
+    assert.equal((fechada.corpo as Sessao).conferido, 65);
+    assert.equal((await receber('OS 4', [pg('01', 10)])).status, 409);
+    assert.equal((await caixas())[0].valorGaveta, 65);
+    // Reabrir: só administrador; volta aberta sem o fechamento; fecha de novo para seguir
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/reabrir`, tokOp)).status, 403, 'operador não reabre');
+    const reab = await chamar('POST', `/caixa/sessoes/${sessaoId}/reabrir`, tokA);
+    assert.equal(reab.status, 200, JSON.stringify(reab.corpo));
+    assert.equal((reab.corpo as Sessao).aberta, true);
+    assert.equal((reab.corpo as Sessao).conferido, null);
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/reabrir`, tokA)).status, 409, 'já aberto');
+    const semQuebra = ((await chamar('GET', '/lancamentos', tokA)).corpo as { descricao: string }[]).filter((x) => x.descricao.startsWith('Quebra de caixa'));
+    assert.equal(semQuebra.length, 0, 'reabrir desfaz a quebra do fechamento anterior');
+
+    // Fechamento com conferência por forma: dinheiro confere; Pix com R$ 1 a menos (quebra); deixa R$ 20 e o resto vai para o Cofre
+    type LinhaConf = { chave: string; nome: string; sistema: number; dinheiro: boolean };
+    const linhasConf = (await chamar('GET', `/caixa/sessoes/${sessaoId}/conferencia`, tokOp)).corpo as LinhaConf[];
+    const linDinheiro = linhasConf.find((l) => l.dinheiro)!;
+    const linPix = linhasConf.find((l) => l.nome === 'Pix')!;
+    assert.equal(linDinheiro.sistema, 70, 'dinheiro esperado na gaveta');
+    assert.ok(linPix && linPix.sistema > 0, 'Pix teve movimento');
+    assert.ok(!linhasConf.some((l) => l.nome === 'Boleto bancário'), 'boleto a prazo não entra na conferência');
+    const cofreAntes = (await saldos())[cofreId];
+    const conf = await chamar('POST', `/caixa/sessoes/${sessaoId}/fechar`, tokOp, {
+      conferencia: [{ chave: linDinheiro.chave, conferido: 70 }, { chave: linPix.chave, conferido: linPix.sistema - 1 }],
+      deixar: 20,
+    });
+    assert.equal(conf.status, 200, JSON.stringify(conf.corpo));
+    const fechadaConf = conf.corpo as Sessao & { deixado: number; conferencia: { nome: string; diferenca: number }[] };
+    assert.equal(fechadaConf.deixado, 20);
+    assert.equal(fechadaConf.conferencia.find((l) => l.nome === 'Pix')!.diferenca, -1);
+    assert.equal((await caixas())[0].valorGaveta, 20, 'a próxima abertura parte do que ficou na gaveta');
+    assert.equal(Math.round(((await saldos())[cofreId] - cofreAntes) * 100) / 100, 50, 'R$ 50 retirados para o Cofre');
+    const quebras = ((await chamar('GET', '/lancamentos', tokA)).corpo as { descricao: string; tipo: string; valor: number }[]).filter((x) => x.descricao.startsWith('Quebra de caixa'));
+    assert.deepEqual(quebras.map((q) => [q.tipo, q.valor]), [['despesa', 1]], 'quebra do Pix lançada como despesa');
+    // Reabrir desfaz a quebra e a retirada
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/reabrir`, tokA)).status, 200);
+    assert.equal(((await chamar('GET', '/lancamentos', tokA)).corpo as { descricao: string }[]).filter((x) => x.descricao.startsWith('Quebra de caixa')).length, 0);
+    assert.equal((await saldos())[cofreId], cofreAntes, 'a retirada para o Cofre foi desfeita');
+
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/fechar`, tokOp, { conferido: 65 })).status, 200);
+    // Estorno com o caixa do pagamento fechado: precisa de um caixa aberto (devolução)
+    assert.equal((await chamar('POST', '/caixa/estornar', tokOp, { lancamentoId: l5, numero: 1, categoriaId: catDespesa })).status, 400);
+    const reaberta = await chamar('POST', '/caixa/abrir', tokA, { contaId: gavetaId, valor: 65 });
+    assert.equal(reaberta.status, 201, JSON.stringify(reaberta.corpo));
+    assert.equal((reaberta.corpo as Sessao).movimentos.length, 1, 'só a abertura');
+    const novaSessao = (reaberta.corpo as Sessao).id;
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/reabrir`, tokA)).status, 409, 'com o caixa aberto, não reabre');
+    assert.equal((await chamar('POST', '/caixa/estornar', tokOp, { lancamentoId: l5, numero: 1, sessaoId: novaSessao })).status, 400, 'devolução pede a categoria');
+    const dev = await chamar('POST', '/caixa/estornar', tokOp, { lancamentoId: l5, numero: 1, sessaoId: novaSessao, categoriaId: catDespesa, observacao: 'Cliente desistiu' });
+    assert.equal(dev.status, 200, JSON.stringify(dev.corpo));
+    assert.equal(dev.corpo.modo, 'devolucao');
+    const sd = (await chamar('GET', `/caixa/sessoes/${novaSessao}`, tokA)).corpo as Sessao & { resumo: { devolucoes: Record<string, number> } };
+    assert.equal(sd.resumo.devolucoes.dinheiro, 20);
+    assert.equal(sd.resumo.gaveta, 45, '65 − 20 devolvidos');
+    assert.equal((await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo.sistema, 70, 'o caixa fechado não muda');
+    assert.ok((await recs(l5)).pagos[0].devolvido, 'pagamento marcado como devolvido');
+    assert.equal((await chamar('POST', '/caixa/estornar', tokOp, { lancamentoId: l5, numero: 1, sessaoId: novaSessao, categoriaId: catDespesa })).status, 409, 'não devolve duas vezes');
+    assert.equal((await chamar('GET', '/caixa/sessoes', tokA)).corpo.length, 2);
+    assert.equal((await chamar('GET', '/caixa/sessoes', tokB)).corpo.length, 0, 'outra empresa não vê');
+    assert.equal((await caixas(tokB)).length, 1, 'a empresa B tem o próprio caixa (a gaveta já nasce como caixa)');
+    assert.equal((await chamar('DELETE', `/contas-financeiras/${gavetaId}`, tokA)).status, 400);
+    await chamar('POST', `/caixa/sessoes/${novaSessao}/fechar`, tokA, { conferido: 45 });
+    // Com o caixa fechado, qualquer abertura pode ser reaberta (inclusive a mais antiga); depois fecha de novo
+    const antiga = await chamar('POST', `/caixa/sessoes/${sessaoId}/reabrir`, tokA);
+    assert.equal(antiga.status, 200, `reabre a abertura mais antiga: ${JSON.stringify(antiga.corpo)}`);
+    assert.equal((await chamar('POST', `/caixa/sessoes/${novaSessao}/reabrir`, tokA)).status, 409, 'com o caixa aberto, não reabre outra');
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/fechar`, tokA, { conferido: 65 })).status, 200);
+    await chamar('DELETE', `/usuarios/${criado.corpo.usuario.id}`, tokA);
+  });
+
+  await passo('ERP: anexos no bucket privado do R2 (envio, link assinado, exclusão junto com o lançamento)', async () => {
+    const { createServer: criarHttp } = await import('node:http');
+    const objetos = new Map<string, Buffer>();
+    const r2 = criarHttp((req, res) => {
+      const url = new URL(req.url!, 'http://x');
+      const chave = decodeURIComponent(url.pathname).replace(/^\/s3\/anexos-teste\//, '');
+      if (!req.headers.authorization?.startsWith('AWS4-HMAC-SHA256')) return void res.writeHead(403).end();
+      if (req.method === 'PUT') {
+        const partes: Buffer[] = [];
+        req.on('data', (p: Buffer) => partes.push(p)).on('end', () => {
+          objetos.set(chave, Buffer.concat(partes));
+          res.writeHead(200).end();
+        });
+        return;
+      }
+      if (req.method === 'DELETE') {
+        objetos.delete(chave);
+        return void res.writeHead(204).end();
+      }
+      res.writeHead(400).end();
+    }).listen(0);
+    await new Promise((r) => r2.once('listening', r));
+    const antes = { ...env };
+    Object.assign(env, { R2_ACCESS_KEY_ID: 'k', R2_SECRET_ACCESS_KEY: 's', R2_ENDPOINT: `http://127.0.0.1:${(r2.address() as AddressInfo).port}/s3`, R2_BUCKET_ANEXOS: 'anexos-teste' });
+    const enviar = (nome: string, corpo: string | Buffer, tok = tokA) =>
+      fetch(`${base}/arquivos?nome=${encodeURIComponent(nome)}`, { method: 'POST', headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/octet-stream' }, body: typeof corpo === "string" ? corpo : new Uint8Array(corpo) })
+        .then(async (r) => ({ status: r.status, corpo: await r.json().catch(() => null) }));
+    try {
+      const pdf = await enviar('C:\\pasta\\comprovante luz.pdf', '%PDF-1.4 teste');
+      assert.equal(pdf.status, 201, JSON.stringify(pdf.corpo));
+      assert.equal(pdf.corpo.nome, 'comprovante luz.pdf', 'só o nome, sem a pasta');
+      assert.equal(pdf.corpo.tipo, 'application/pdf');
+      assert.equal(pdf.corpo.tamanho, 14);
+      assert.equal(objetos.get(`${tenantA}/${pdf.corpo.id}`)?.toString(), '%PDF-1.4 teste', 'gravado no bucket com a chave da empresa');
+      assert.equal((await enviar('virus.exe', 'MZ')).status, 400, 'tipo não permitido');
+      assert.equal((await enviar('vazio.pdf', '')).status, 400);
+
+      const link = await chamar('GET', `/arquivos/${pdf.corpo.id}/link`, tokA);
+      assert.equal(link.status, 200, JSON.stringify(link.corpo));
+      assert.match(link.corpo.url, /\/anexos-teste\//);
+      assert.match(link.corpo.url, /X-Amz-Expires=300/);
+      assert.match(link.corpo.url, /X-Amz-Signature=/);
+      assert.equal((await chamar('GET', `/arquivos/${pdf.corpo.id}/link`, tokB)).status, 404, 'outra empresa não acessa');
+
+      // Excluir o lançamento apaga o anexo (registro e arquivo no R2)
+      const cats = (await chamar('GET', '/categorias-financeiras', tokA)).corpo as { id: string; tipo: string; paiId: string | null }[];
+      const lanc = await chamar('POST', '/lancamentos', tokA, {
+        tipo: 'despesa', competencia: '2026-10-01', descricao: 'Com anexo', valor: 50, categoriaId: cats.find((c) => c.tipo === 'despesa' && c.paiId)!.id,
+        anexos: [{ id: 'a1', forma: 'arquivo', nome: 'comprovante luz.pdf', tipo: 'Comprovante', descricao: '', arquivoId: pdf.corpo.id }],
+        parcelas: [{ numero: 1, vencimento: '2026-10-10', valor: 50 }],
+      });
+      assert.equal(lanc.status, 201, JSON.stringify(lanc.corpo));
+      assert.equal(lanc.corpo.anexos[0].arquivoId, pdf.corpo.id);
+      // Arquivo inexistente (ou de outra empresa) não entra
+      const outro = { ...lanc.corpo, anexos: [{ ...lanc.corpo.anexos[0], arquivoId: crypto.randomUUID() }] };
+      assert.equal((await chamar('PUT', `/lancamentos/${lanc.corpo.id}`, tokA, outro)).status, 400);
+      // Trocar o anexo apaga o que saiu (registro e bucket)
+      const xml = await enviar('nota.xml', '<nfe/>');
+      assert.equal(xml.status, 201);
+      const trocado = await chamar('PUT', `/lancamentos/${lanc.corpo.id}`, tokA, {
+        ...lanc.corpo,
+        anexos: [],
+        parcelas: lanc.corpo.parcelas.map((p: object) => ({ ...p, anexos: [{ id: 'a2', forma: 'arquivo', nome: 'nota.xml', tipo: 'Nota fiscal', descricao: '', arquivoId: xml.corpo.id }] })),
+      });
+      assert.equal(trocado.status, 200, JSON.stringify(trocado.corpo));
+      assert.equal((await chamar('GET', `/arquivos/${pdf.corpo.id}/link`, tokA)).status, 404);
+      assert.equal(objetos.has(`${tenantA}/${pdf.corpo.id}`), false, 'o anexo removido sai do bucket');
+      assert.equal(objetos.has(`${tenantA}/${xml.corpo.id}`), true, 'o da parcela continua');
+      assert.equal((await chamar('DELETE', '/lancamentos', tokA, { ids: [lanc.corpo.id] })).corpo.excluidos, 1);
+      assert.equal(objetos.has(`${tenantA}/${xml.corpo.id}`), false, 'excluir o lançamento apaga os anexos das parcelas');
+
+      // Mesmo arquivo em dois lançamentos (edição em lote): só sai do bucket quando nenhum usa mais
+      const comp = await enviar('comum.pdf', '%PDF comum');
+      const base = { tipo: 'despesa', competencia: '2026-10-01', valor: 10, categoriaId: cats.find((c) => c.tipo === 'despesa' && c.paiId)!.id };
+      const anexo = [{ id: 'x', forma: 'arquivo', nome: 'comum.pdf', tipo: 'Outros', descricao: '', arquivoId: comp.corpo.id }];
+      const l1 = await chamar('POST', '/lancamentos', tokA, { ...base, descricao: 'Lote 1', parcelas: [{ numero: 1, vencimento: '2026-10-10', valor: 10, anexos: anexo }] });
+      const l2 = await chamar('POST', '/lancamentos', tokA, { ...base, descricao: 'Lote 2', parcelas: [{ numero: 1, vencimento: '2026-10-10', valor: 10, anexos: anexo }] });
+      assert.equal(l1.status, 201);
+      assert.equal(l2.status, 201);
+      await chamar('DELETE', '/lancamentos', tokA, { ids: [l1.corpo.id] });
+      assert.equal(objetos.has(`${tenantA}/${comp.corpo.id}`), true, 'ainda usado pelo lançamento 2');
+      assert.equal((await chamar('GET', `/arquivos/${comp.corpo.id}/link`, tokA)).status, 200);
+      await chamar('DELETE', '/lancamentos', tokA, { ids: [l2.corpo.id] });
+      assert.equal(objetos.has(`${tenantA}/${comp.corpo.id}`), false, 'sem uso: apagado');
+
+      // Excluir direto
+      const img = await enviar('nota.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      assert.equal(img.status, 201);
+      assert.equal((await chamar('DELETE', `/arquivos/${img.corpo.id}`, tokB)).status, 404);
+      assert.equal((await chamar('DELETE', `/arquivos/${img.corpo.id}`, tokA)).status, 204);
+      assert.equal(objetos.size, 0);
+    } finally {
+      r2.close();
+      Object.assign(env, antes);
+    }
+  });
+
+  await passo('IA: chave no /adm (cifrada, nunca volta) e "Preencher com a ajuda da IA" no ERP', async () => {
+    const { createServer: criarHttp } = await import('node:http');
+    const pedidos: { url: string; chave: string; corpo: string }[] = [];
+    const gemini = criarHttp((req, res) => {
+      const partes: Buffer[] = [];
+      req.on('data', (p: Buffer) => partes.push(p)).on('end', () => {
+        const chave = String(req.headers['x-goog-api-key'] ?? '');
+        pedidos.push({ url: req.url!, chave, corpo: Buffer.concat(partes).toString() });
+        res.setHeader('content-type', 'application/json');
+        if (chave !== 'chave-certa-1234') return void res.writeHead(400).end(JSON.stringify({ error: { message: 'API key not valid. Please pass a valid API key.' } }));
+        if (req.method === 'GET') return void res.end(JSON.stringify({ name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' }));
+        // Como o Gemini real: opção vazia em enum do responseSchema é recusada
+        const props = JSON.parse(pedidos.at(-1)!.corpo).generationConfig?.responseSchema?.properties ?? {};
+        const vazio = Object.entries(props as Record<string, { enum?: string[] }>).find(([, v]) => v.enum?.some((x) => !x));
+        if (vazio) return void res.writeHead(400).end(JSON.stringify({ error: { message: `response_schema.properties[${vazio[0]}].enum: cannot be empty` } }));
+        res.end(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        tipoDocumento: 'boleto',
+                        descricao: 'Boleto de cobrança de mensalidade EasyGourmet',
+                        fornecedorNome: 'Test Account Company Name',
+                        fornecedorDocumento: '33.034.858/0001-26',
+                        competencia: '2026-10-14',
+                        valor: 12,
+                        vencimento: '2026-11-18',
+                        formaPagamento: 'boleto',
+                        linhaDigitavel: '40390.00007 33034.858002 00229.968011 1 16340000001200',
+                        codigoReferencia: '229968',
+                        observacao: '',
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+        );
+      });
+    }).listen(0);
+    await new Promise((r) => gemini.once('listening', r));
+    const antes = { GEMINI_URL: env.GEMINI_URL, R2_BUCKET_ANEXOS: env.R2_BUCKET_ANEXOS };
+    // Sem bucket de anexos neste passo (o anexo é coberto no teste dos anexos)
+    Object.assign(env, { GEMINI_URL: `http://127.0.0.1:${(gemini.address() as AddressInfo).port}`, R2_BUCKET_ANEXOS: '' });
+    const enviar = (corpo: string, nome = 'boleto.pdf') =>
+      fetch(`${base}/importacoes?nome=${encodeURIComponent(nome)}`, { method: 'POST', headers: { authorization: `Bearer ${tokA}`, 'content-type': 'application/octet-stream' }, body: corpo }).then(async (r) => ({
+        status: r.status,
+        corpo: await r.json().catch(() => null),
+      }));
+    try {
+      assert.equal((await enviar('%PDF-1.4 boleto')).status, 409, 'sem configuração no /adm');
+      assert.equal((await chamar('GET', '/plataforma/ia', operador)).status, 403, 'só master');
+      assert.equal((await chamar('PUT', '/plataforma/ia', master, { provedor: 'gemini', modelo: 'gemini-2.5-flash', chave: 'chave-errada' })).status, 502, 'chave inválida não é gravada');
+      assert.equal((await chamar('GET', '/plataforma/ia', master)).corpo.configurado, false);
+      const salvo = await chamar('PUT', '/plataforma/ia', master, { provedor: 'gemini', modelo: 'gemini-2.5-flash', chave: 'chave-certa-1234' });
+      assert.equal(salvo.status, 200, JSON.stringify(salvo.corpo));
+      assert.equal(salvo.corpo.chaveFinal, '1234');
+      assert.ok(!JSON.stringify(salvo.corpo).includes('chave-certa'), 'a chave não volta');
+      // Trocar só o modelo mantém a chave
+      assert.equal((await chamar('PUT', '/plataforma/ia', master, { provedor: 'gemini', modelo: 'gemini-2.5-flash' })).status, 200);
+      assert.equal((await chamar('POST', '/plataforma/ia/testar', master)).corpo.modelo, 'gemini-2.5-flash');
+      assert.ok(Array.isArray((await chamar('GET', '/plataforma/ia/modelos', master)).corpo), 'lista de modelos da chave');
+      const logs = await chamar('GET', '/plataforma/logs?entidade=integracao_ia', master);
+      assert.ok(logs.corpo.itens.length >= 2 && !JSON.stringify(logs.corpo).includes('chave-certa'), 'log sem o segredo');
+
+      assert.equal((await enviar('MZ', 'virus.exe')).status, 400, 'só PDF e imagem');
+      // Envio: vira pendente "processando"; a IA lê em segundo plano
+      const pronto = async (id: string) => {
+        for (let i = 0; i < 50; i++) {
+          const d = ((await chamar('GET', '/importacoes', tokA)).corpo as { id: string; situacao: string }[]).find((x) => x.id === id);
+          if (d && d.situacao !== 'processando') return d as Record<string, any>;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        throw new Error('a leitura não terminou');
+      };
+      const r = await enviar('%PDF-1.4 boleto');
+      assert.equal(r.status, 201, JSON.stringify(r.corpo));
+      assert.equal(r.corpo.situacao, 'processando');
+      assert.equal(r.corpo.nomeArquivo, 'boleto.pdf');
+      const d1 = await pronto(r.corpo.id);
+      assert.equal(d1.situacao, 'pronto', JSON.stringify(d1));
+      assert.equal(d1.extracao.valor, 12);
+      assert.equal(d1.extracao.vencimento, '2026-11-18');
+      assert.equal(d1.extracao.fornecedorDocumento, '33034858000126');
+      assert.equal(d1.extracao.linhaDigitavel, '40390000073303485800200229968011116340000001200');
+      assert.equal(d1.pessoaNome, 'TEST ACCOUNT COMPANY NAME', 'fornecedor cadastrado pelo CNPJ');
+      assert.ok(d1.formaPagamentoId, 'forma "Boleto bancário" da empresa');
+      assert.equal(d1.enviadoPorNome, 'Admin Empresa A');
+      assert.equal(d1.tipoLancamento, 'despesa');
+      const pedidoIa = pedidos.find((p) => p.url.includes(':generateContent') && p.corpo.includes('inline_data'))!;
+      assert.match(pedidoIa.corpo, /application\/pdf/);
+      assert.match(pedidoIa.corpo, /responseSchema/);
+      // De novo: acha o fornecedor (não duplica)
+      const d2 = await pronto((await enviar('%PDF-1.4 boleto')).corpo.id);
+      assert.equal(d2.pessoaId, d1.pessoaId);
+      // "Transformar em" receita
+      assert.equal((await chamar('PATCH', `/importacoes/${d2.id}`, tokA, { tipoLancamento: 'receita' })).corpo.tipoLancamento, 'receita');
+      // Outra empresa não vê
+      assert.equal(((await chamar('GET', '/importacoes', tokB)).corpo as unknown[]).length, 0);
+      // Resolver (lançamento criado a partir do documento) tira dos pendentes
+      const cats = (await chamar('GET', '/categorias-financeiras', tokA)).corpo as { id: string; tipo: string; paiId: string | null }[];
+      const lanc = await chamar('POST', '/lancamentos', tokA, {
+        tipo: 'despesa', competencia: '2026-10-14', descricao: 'Boleto EasyGourmet', valor: 12, fornecedorId: d1.pessoaId, categoriaId: cats.find((c) => c.tipo === 'despesa' && c.paiId)!.id,
+        parcelas: [{ numero: 1, vencimento: '2026-11-18', valor: 12 }],
+      });
+      assert.equal((await chamar('POST', `/importacoes/${d1.id}/resolver`, tokA, { lancamentoId: lanc.corpo.id })).status, 204);
+      const ids = ((await chamar('GET', '/importacoes', tokA)).corpo as { id: string }[]).map((x) => x.id);
+      assert.ok(!ids.includes(d1.id) && ids.includes(d2.id));
+      assert.equal((await chamar('DELETE', `/importacoes/${d2.id}`, tokA)).status, 204);
+      assert.equal(((await chamar('GET', '/importacoes', tokA)).corpo as unknown[]).length, 0);
+      await chamar('DELETE', '/lancamentos', tokA, { ids: [lanc.corpo.id] });
+      assert.equal((await chamar('DELETE', '/plataforma/ia', master)).status, 204);
+      assert.equal((await enviar('%PDF-1.4 boleto')).status, 409);
+    } finally {
+      gemini.close();
+      Object.assign(env, antes);
+    }
+  });
+
+  await passo('ERP: minha conta — consulta e altera só o próprio cadastro; e-mail e senha pedem a senha atual', async () => {
+    const eu = await chamar('GET', '/minha-conta', tokA);
+    assert.equal(eu.status, 200, JSON.stringify(eu.corpo));
+    assert.equal(eu.corpo.usuario, 'adm.a');
+    assert.ok(!('senhaHash' in eu.corpo), 'nada de senha na resposta');
+    assert.equal((await chamar('PUT', '/minha-conta/nome', tokA, { nome: 'Admin A Renomeado' })).corpo.nome, 'Admin A Renomeado');
+    assert.equal((await chamar('PUT', '/minha-conta/celular', tokA, { celular: '(73) 99999-0000' })).corpo.celular, '(73) 99999-0000');
+    assert.equal((await chamar('PUT', '/minha-conta/celular', tokA, { celular: '123' })).status, 400);
+
+    const senhaErrada = await chamar('PUT', '/minha-conta/email', tokA, { email: 'novo@a.com', senhaAtual: 'errada' });
+    assert.equal(senhaErrada.status, 400, 'senha errada não é 401 (não encerra a sessão)');
+    assert.ok(senhaErrada.corpo.campos.senhaAtual);
+    const emUso = await chamar('PUT', '/minha-conta/email', tokA, { email: 'admin@b.com', senhaAtual: 'trocada123' });
+    assert.equal(emUso.status, 409);
+    assert.ok(emUso.corpo.campos.email);
+    assert.equal((await chamar('PUT', '/minha-conta/email', tokA, { email: 'Novo@A.com', senhaAtual: 'trocada123' })).corpo.email, 'novo@a.com');
+
+    assert.equal((await chamar('PUT', '/minha-conta/senha', tokA, { senhaAtual: 'errada', novaSenha: 'nova12345' })).status, 400);
+    assert.equal((await chamar('PUT', '/minha-conta/senha', tokA, { senhaAtual: 'trocada123', novaSenha: '123' })).status, 400);
+    assert.equal((await chamar('PUT', '/minha-conta/senha', tokA, { senhaAtual: 'trocada123', novaSenha: 'nova12345' })).status, 204);
+    assert.equal((await chamar('POST', '/auth/login', undefined, { usuario: 'adm.a', senha: 'nova12345' })).status, 200);
+    assert.equal((await chamar('POST', '/auth/login', undefined, { usuario: 'adm.a', senha: 'trocada123' })).status, 401);
+    assert.equal((await chamar('GET', '/minha-conta', master)).status, 403, 'token do adm não acessa');
+
+    // Volta ao estado anterior para os próximos passos
+    await chamar('PUT', '/minha-conta/email', tokA, { email: 'admin@a.com', senhaAtual: 'nova12345' });
+    await chamar('PUT', '/minha-conta/nome', tokA, { nome: 'Admin Empresa A' });
+  });
+
+  type Log = { acao: string; entidade: string; registroDescricao: string; usuarioNome: string; usuarioLogin: string; tenantNome: string; tenantId: string | null; antes: Record<string, unknown> | null; depois: Record<string, unknown> | null };
+  await passo('logs: quem fez o quê, com antes × depois; senha nunca aparece; só master lê', async () => {
+    const r = await chamar('GET', '/plataforma/logs?limite=500', master);
+    assert.equal(r.status, 200, JSON.stringify(r.corpo));
+    const logs: Log[] = r.corpo.itens;
+    assert.equal(r.corpo.total, logs.length);
+    const inclusao = logs.find((l) => l.acao === 'inclusao' && l.entidade === 'tenants' && l.registroDescricao === 'Empresa A')!;
+    assert.ok(inclusao, 'inclusão do tenant');
+    assert.equal(inclusao.usuarioNome, 'Administrador');
+    assert.equal(inclusao.depois!.situacao, 'ativo');
+    assert.equal(inclusao.antes, null);
+    const suspensao = logs.find((l) => l.acao === 'alteracao' && l.entidade === 'tenants' && l.depois?.situacao === 'suspenso')!;
+    assert.ok(suspensao, 'alteração de situação');
+    assert.equal(suspensao.usuarioLogin, 'operador.1');
+    assert.deepEqual(suspensao.antes, { situacao: 'ativo' }, 'só o campo alterado');
+    assert.equal(suspensao.tenantNome, 'Empresa A');
+    assert.ok(logs.some((l) => l.acao === 'inclusao' && l.entidade === 'usuarios' && l.registroDescricao === 'Admin Empresa A'), 'inclusão do administrador do tenant');
+    assert.ok(logs.some((l) => l.acao === 'login' && l.usuarioLogin === 'admin'), 'login');
+    assert.ok(logs.some((l) => l.acao === 'login_falhou' && l.usuarioLogin === 'admin'), 'login com senha errada');
+    const troca = logs.find((l) => l.acao === 'alteracao' && l.entidade === 'usuarios_plataforma' && l.depois?.senha === 'alterada')!;
+    assert.ok(troca, 'troca de senha pelo "Esqueci minha senha"');
+    assert.equal(troca.usuarioLogin, 'operador.1', 'autor = o próprio usuário');
+    const texto = JSON.stringify(r.corpo);
+    assert.ok(!texto.includes('scrypt$') && !texto.includes('senha_hash') && !texto.includes('reset_senha'), 'nada de senha/token no log');
+    assert.ok(!logs.some((l) => l.entidade === 'usuarios' && l.acao === 'alteracao' && l.depois?.senha), 'troca de senha do ERP fica no escopo do ERP');
+
+    const filtrado = await chamar('GET', '/plataforma/logs?acao=alteracao&entidade=tenants&busca=empresa%20a', master);
+    assert.ok(filtrado.corpo.itens.length >= 2 && filtrado.corpo.itens.every((l: Log) => l.acao === 'alteracao' && l.entidade === 'tenants'));
+    assert.equal((await chamar('GET', '/plataforma/logs', operador)).status, 403);
+  });
+
+  await passo('logs do ERP: cada empresa vê só os dela (auditoria em Mais configurações)', async () => {
+    const r = await chamar('GET', '/logs?limite=500', tokA);
+    assert.equal(r.status, 200, JSON.stringify(r.corpo));
+    const logs: Log[] = r.corpo.itens;
+    assert.ok(logs.length > 0);
+    assert.ok(logs.every((l) => l.tenantId === tenantA), 'só da empresa A');
+    assert.ok(logs.some((l) => l.entidade === 'lancamentos' && l.acao === 'inclusao'), 'inclusão de lançamento');
+    assert.ok(logs.some((l) => l.entidade === 'pessoas'), 'cadastros');
+    assert.ok(!JSON.stringify(r.corpo).includes('scrypt$'), 'nada de senha');
+    const b = await chamar('GET', '/logs?limite=500', tokB);
+    assert.ok(b.corpo.itens.every((l: Log) => l.tenantId !== tenantA), 'empresa B não vê os da A');
+    const filtro = await chamar('GET', '/logs?entidade=lancamentos,lancamento_parcelas&acao=inclusao', tokA);
+    assert.ok(filtro.corpo.itens.length > 0 && filtro.corpo.itens.every((l: Log) => ['lancamentos', 'lancamento_parcelas'].includes(l.entidade) && l.acao === 'inclusao'));
+    assert.ok([401, 403].includes((await chamar('GET', '/logs', master)).status), 'token do adm não serve no ERP');
+  });
+
+  /* ---------- Cora (boletos) ---------- */
+  // Precisa dos certificados de teste (CA, servidor e cliente) em TESTE_CORA_DIR e NODE_EXTRA_CA_CERTS=<dir>/ca.pem
+  const dirCora = process.env.TESTE_CORA_DIR;
+  if (!dirCora) console.log('… Cora: pulado (defina TESTE_CORA_DIR com os certificados de teste)');
+  else {
+    const fs = await import('node:fs');
+    const { createServer: criarHttps } = await import('node:https');
+    const ler = (n: string) => fs.readFileSync(`${dirCora}/${n}`, 'utf8');
+    const faturas: { corpo: Record<string, any>; idempotencia: string }[] = [];
+    let tokensEmitidos = 0;
+    // Situação de cada fatura na Cora falsa (o teste muda para simular pagamento/atraso)
+    const situacaoFatura: Record<string, { status: string; total_paid?: number; occurrence_date?: string }> = {};
+    const endpoints: { id: string; url: string; resource: string; trigger: string }[] = [];
+    // Cora falsa: exige certificado de cliente (mTLS) e Bearer nas faturas
+    const cora = criarHttps({ key: ler('servidor.key'), cert: ler('servidor.pem'), ca: ler('ca.pem'), requestCert: true, rejectUnauthorized: true }, (req, res) => {
+      const partes: Buffer[] = [];
+      req.on('data', (p: Buffer) => partes.push(p)).on('end', () => {
+        const corpo = Buffer.concat(partes).toString('utf8');
+        res.setHeader('content-type', 'application/json');
+        if (req.url === '/token') {
+          const p = new URLSearchParams(corpo);
+          if (p.get('client_id') !== 'cliente-teste') return void res.writeHead(401).end(JSON.stringify({ error: 'invalid_client' }));
+          tokensEmitidos++;
+          return void res.end(JSON.stringify({ access_token: 'tok-1', expires_in: 86400, token_type: 'Bearer' }));
+        }
+        if (req.url === '/v2/invoices' && req.headers.authorization === 'Bearer tok-1') {
+          const json = JSON.parse(corpo);
+          faturas.push({ corpo: json, idempotencia: String(req.headers['idempotency-key']) });
+          return void res.end(
+            JSON.stringify({
+              id: `inv_${faturas.length}`,
+              status: 'OPEN',
+              payment_options: { bank_slip: { url: 'https://boleto/pdf', digitable: '00190000090321583700012584580174791420000002000' } },
+              pix: { emv: '000201pix' },
+            }),
+          );
+        }
+        if (req.headers.authorization !== 'Bearer tok-1') return void res.writeHead(401).end('{}');
+        const fatura = /^\/v2\/invoices\/(inv_\d+)$/.exec(req.url ?? '');
+        if (req.method === 'GET' && fatura) {
+          const f = situacaoFatura[fatura[1]] ?? { status: 'OPEN' };
+          return void res.end(JSON.stringify({ id: fatura[1], total_paid: 0, occurrence_date: null, ...f }));
+        }
+        if (req.url === '/v2/invoices/pay' && req.method === 'POST') {
+          if (!req.headers['idempotency-key']) return void res.writeHead(400).end('{}');
+          const { id } = JSON.parse(corpo);
+          situacaoFatura[id] = { status: 'PAID', total_paid: 1000, occurrence_date: '2026-10-14' };
+          return void res.end(JSON.stringify({ id, status: 'IN_PAYMENT' }));
+        }
+        if (req.url === '/endpoints' && req.method === 'POST') {
+          const e = { id: `end_${endpoints.length + 1}`, ...JSON.parse(corpo) };
+          endpoints.push(e);
+          return void res.end(JSON.stringify({ ...e, active: true }));
+        }
+        const fim = /^\/endpoints\/(end_\d+)$/.exec(req.url ?? '');
+        if (req.method === 'DELETE' && fim) {
+          const i = endpoints.findIndex((e) => e.id === fim[1]);
+          if (i >= 0) endpoints.splice(i, 1);
+          return void res.writeHead(204).end();
+        }
+        res.writeHead(404).end('{}');
+      });
+    });
+    await new Promise<void>((r) => cora.listen(0, '127.0.0.1', r));
+    const coraOriginal = env.CORA_URL;
+    env.CORA_URL = `https://127.0.0.1:${(cora.address() as AddressInfo).port}`;
+    try {
+      await passo('Cora: credenciais (só master; par certificado × chave conferido; chave nunca volta)', async () => {
+        assert.equal((await chamar('GET', '/plataforma/cora', master)).corpo.configurado, false);
+        assert.equal((await chamar('GET', '/plataforma/tenants/disponivel', operador)).corpo.disponivel, false);
+        const base = { ambiente: 'stage', clientId: 'cliente-teste', multaPercentual: 2, jurosMensal: 1 };
+        assert.equal((await chamar('PUT', '/plataforma/cora', operador, { ...base, certificado: ler('cliente.pem'), chavePrivada: ler('cliente.key') })).status, 403);
+        const errada = await chamar('PUT', '/plataforma/cora', master, { ...base, certificado: ler('cliente.pem'), chavePrivada: ler('outra.key') });
+        assert.equal(errada.status, 400);
+        assert.ok(errada.corpo.campos.chavePrivada, 'chave de outro certificado');
+        assert.equal((await chamar('PUT', '/plataforma/cora', master, { ...base, certificado: 'x', chavePrivada: ler('cliente.key') })).status, 400);
+        const ok = await chamar('PUT', '/plataforma/cora', master, { ...base, certificado: ler('cliente.pem'), chavePrivada: ler('cliente.key') });
+        assert.equal(ok.status, 200, JSON.stringify(ok.corpo));
+        assert.equal(ok.corpo.certificado.assunto, 'Rino Teste Cora');
+        assert.ok(!JSON.stringify(ok.corpo).includes('PRIVATE KEY'), 'a chave não volta');
+        // No banco a chave fica cifrada
+        const { comPlataforma } = await import('../db/contexto.js');
+        const gravado = await comPlataforma(undefined, (trx) => trx.selectFrom('integracaoCora').select('chavePrivadaCifrada').executeTakeFirstOrThrow());
+        assert.ok(gravado.chavePrivadaCifrada.startsWith('v1:') && !gravado.chavePrivadaCifrada.includes('PRIVATE'));
+        // Alterar só a multa mantém certificado e chave
+        assert.equal((await chamar('PUT', '/plataforma/cora', master, { ...base, multaPercentual: 3 })).corpo.multaPercentual, 3);
+        assert.equal((await chamar('POST', '/plataforma/cora/testar', master)).status, 200);
+        const logs = (await chamar('GET', '/plataforma/logs?entidade=integracao_cora', master)).corpo.itens;
+        assert.ok(logs.length >= 2 && !JSON.stringify(logs).includes('PRIVATE'), 'log sem segredo');
+      });
+
+      await passo('Cora: emite boleto do cliente (mTLS + token em cache) e registra a cobrança', async () => {
+        assert.equal((await chamar('GET', '/plataforma/tenants/disponivel', operador)).corpo.disponivel, true);
+        const amanha = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+        const { comPlataforma } = await import('../db/contexto.js');
+        await comPlataforma(undefined, (trx) => trx.updateTable('tenants').set({ numero: '', bairro: '' }).where('id', '=', tenantA).execute());
+        const semEndereco = await chamar('POST', `/plataforma/tenants/${tenantA}/cobrancas`, master, { vencimento: amanha, valor: 50 });
+        assert.equal(semEndereco.status, 400);
+        assert.match(semEndereco.corpo.erro, /complete o endereço do cliente: número, bairro/);
+        await comPlataforma(undefined, (trx) =>
+          trx.updateTable('tenants').set({ cep: '45650000', logradouro: 'Rua A', numero: '10', bairro: 'Centro', cidade: 'Ilhéus', uf: 'BA' }).where('id', '=', tenantA).execute(),
+        );
+        assert.equal((await chamar('POST', `/plataforma/tenants/${tenantA}/cobrancas`, master, { vencimento: '2020-01-01', valor: 50 })).status, 400);
+        assert.equal((await chamar('POST', `/plataforma/tenants/${tenantA}/cobrancas`, master, { vencimento: amanha, valor: 4.99 })).status, 400);
+        const r = await chamar('POST', `/plataforma/tenants/${tenantA}/cobrancas`, operador, { vencimento: amanha, valor: 149.9 });
+        assert.equal(r.status, 201, JSON.stringify(r.corpo));
+        assert.equal(r.corpo.situacao, 'aberto');
+        assert.equal(r.corpo.urlBoleto, 'https://boleto/pdf');
+        assert.equal(r.corpo.codigo, 1, 'sequência própria do cliente');
+        const f = faturas.at(-1)!;
+        assert.equal(f.corpo.services[0].amount, 14990, 'centavos');
+        assert.equal(f.corpo.customer.document.identity, '11222333000181');
+        assert.equal(f.corpo.customer.document.type, 'CNPJ');
+        assert.equal(f.corpo.payment_terms.fine.rate, 3);
+        assert.deepEqual(f.corpo.payment_forms, ['BANK_SLIP', 'PIX']);
+        assert.equal(f.idempotencia, r.corpo.id, 'Idempotency-Key = id da cobrança');
+        await chamar('POST', `/plataforma/tenants/${tenantA}/cobrancas`, master, { vencimento: amanha, valor: 10 });
+        assert.equal(tokensEmitidos, 1, 'token reaproveitado');
+        assert.equal((await chamar('GET', `/plataforma/tenants/${tenantA}/cobrancas`, master)).corpo.length, 2);
+      });
+
+      await passo('Cora: webhook atualiza a situação consultando a Cora (segredo na URL; aviso sem corpo)', async () => {
+        const semUrl = await chamar('POST', '/plataforma/cora/webhook', master);
+        assert.equal(semUrl.status, 503, 'sem API_URL_PUBLICA');
+        const urlOriginal = env.API_URL_PUBLICA;
+        env.API_URL_PUBLICA = 'https://api.exemplo.test';
+        try {
+          assert.equal((await chamar('POST', '/plataforma/cora/webhook', operador)).status, 403);
+          const ativo = await chamar('POST', '/plataforma/cora/webhook', master);
+          assert.equal(ativo.status, 200, JSON.stringify(ativo.corpo));
+          assert.equal(ativo.corpo.webhook.ativo, true);
+          assert.equal(endpoints.length, 1);
+          assert.equal(endpoints[0].resource, 'invoice');
+          const segredo = endpoints[0].url.split('/').at(-1)!;
+          assert.ok(endpoints[0].url.startsWith('https://api.exemplo.test/api/webhooks/cora/') && segredo.length >= 30);
+          assert.ok(!JSON.stringify(ativo.corpo).includes(segredo), 'o segredo não volta para a tela');
+
+          const aviso = (seg: string, evento: string, recurso: string) =>
+            fetch(`${base}/webhooks/cora/${seg}`, { method: 'POST', headers: { 'webhook-event-type': evento, 'webhook-resource-id': recurso } });
+          assert.equal((await aviso('segredo-errado', 'invoice.paid', 'inv_1')).status, 404);
+
+          // Pago na Cora: o aviso só diz "mudou"; a API consulta e grava o que a Cora responde
+          situacaoFatura.inv_1 = { status: 'PAID', total_paid: 14990, occurrence_date: '2026-10-14' };
+          const r = await aviso(segredo, 'invoice.paid', 'inv_1');
+          assert.equal(r.status, 200);
+          const lista = (await chamar('GET', `/plataforma/tenants/${tenantA}/cobrancas`, master)).corpo as { situacao: string; valorPago: number | null; pagoEm: string | null; codigo: number }[];
+          const paga = lista.find((c) => c.codigo === 1)!;
+          assert.equal(paga.situacao, 'pago');
+          assert.equal(paga.valorPago, 149.9);
+          assert.equal(paga.pagoEm, '2026-10-14');
+          // Boleto que não é do sistema: aceito e ignorado
+          assert.equal((await aviso(segredo, 'invoice.paid', 'inv_999')).status, 200);
+
+          // "Atualizar situação" (sem webhook): consulta os pendentes
+          situacaoFatura.inv_2 = { status: 'LATE' };
+          const atual = await chamar('POST', `/plataforma/tenants/${tenantA}/cobrancas/atualizar`, operador);
+          assert.equal(atual.status, 200, JSON.stringify(atual.corpo));
+          assert.equal(atual.corpo.find((c: { codigo: number }) => c.codigo === 2).situacao, 'atrasado');
+
+          // Reativar troca o segredo e remove o endpoint anterior; desativar remove da Cora
+          await chamar('POST', '/plataforma/cora/webhook', master);
+          assert.equal(endpoints.length, 1);
+          assert.notEqual(endpoints[0].url.split('/').at(-1), segredo);
+          assert.equal((await aviso(segredo, 'invoice.paid', 'inv_1')).status, 404, 'segredo antigo deixa de valer');
+          const fora = await chamar('DELETE', '/plataforma/cora/webhook', master);
+          assert.equal(fora.corpo.webhook.ativo, false);
+          assert.equal(endpoints.length, 0);
+        } finally {
+          env.API_URL_PUBLICA = urlOriginal;
+        }
+      });
+
+      await passo('Cora: simular pagamento (só stage) pelo adm e pelo ERP do próprio cliente', async () => {
+        const lista = (await chamar('GET', `/plataforma/tenants/${tenantA}/cobrancas`, master)).corpo as { id: string; codigo: number; situacao: string }[];
+        const paga = lista.find((c) => c.codigo === 1)!;
+        const pendente = lista.find((c) => c.codigo === 2)!;
+        assert.equal((await chamar('POST', `/plataforma/tenants/${tenantA}/cobrancas/${paga.id}/simular-pagamento`, master)).status, 400, 'já paga');
+        // Outra empresa não alcança a cobrança de A (RLS)
+        const tokB = (await chamar('POST', '/auth/login', undefined, { usuario: 'adm.b', senha: senhas.b })).corpo.token;
+        assert.equal((await chamar('POST', `/plano/cobrancas/${pendente.id}/simular-pagamento`, tokB)).status, 404);
+        // Janela do Pix: consulta a situação (do próprio cliente; outra empresa não vê)
+        assert.equal((await chamar('GET', `/plano/cobrancas/${pendente.id}/situacao`, tokA)).corpo.situacao, 'atrasado');
+        assert.equal((await chamar('GET', `/plano/cobrancas/${pendente.id}/situacao`, tokB)).status, 404);
+        assert.equal((await chamar('GET', `/plataforma/tenants/${tenantA}/cobrancas/${pendente.id}/situacao`, operador)).corpo.situacao, 'atrasado');
+        const r = await chamar('POST', `/plano/cobrancas/${pendente.id}/simular-pagamento`, tokA);
+        assert.equal(r.status, 200, JSON.stringify(r.corpo));
+        assert.equal(r.corpo.liquidado, true, 'espera a Cora liquidar');
+        assert.equal((await chamar('GET', `/plano/cobrancas/${pendente.id}/situacao`, tokA)).corpo.situacao, 'pago');
+        const doErp = (await chamar('GET', '/plano/cobrancas', tokA)).corpo as { codigo: number; situacao: string; ambiente: string }[];
+        assert.equal(doErp.find((c) => c.codigo === 2)!.situacao, 'pago');
+        assert.equal(doErp[0].ambiente, 'stage');
+      });
+
+      await passo('Cora: client_id errado → erro claro; remover credenciais', async () => {
+        await chamar('PUT', '/plataforma/cora', master, { ambiente: 'stage', clientId: 'outro', multaPercentual: 2, jurosMensal: 1 });
+        const r = await chamar('POST', '/plataforma/cora/testar', master);
+        assert.equal(r.status, 502);
+        assert.match(r.corpo.erro, /HTTP 401/);
+        assert.equal((await chamar('DELETE', '/plataforma/cora', master)).status, 204);
+        assert.equal((await chamar('POST', `/plataforma/tenants/${tenantA}/cobrancas`, master, { vencimento: '2099-01-01', valor: 10 })).status, 503);
+      });
+    } finally {
+      cora.close();
+      env.CORA_URL = coraOriginal;
+    }
+  }
+
+  /* ---------- Versões de apps (R2) ---------- */
+  const r2Original = { ...env };
+  const semR2 = () => Object.assign(env, { R2_ACCOUNT_ID: '', R2_ACCESS_KEY_ID: '', R2_SECRET_ACCESS_KEY: '', R2_BUCKET: '', R2_URL_PUBLICA: '', R2_ENDPOINT: '' });
+  semR2();
+  const enviar = (projetoId: string, nome: string, conteudo: string, token = master) =>
+    fetch(`${base}/plataforma/versoes/projetos/${projetoId}/arquivos?nome=${encodeURIComponent(nome)}`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream' },
+      body: conteudo,
+    }).then(async (r) => ({ status: r.status, corpo: await r.json().catch(() => null) }));
+  const yml = (versao: string, exe = `App-Setup-${versao}.exe`) =>
+    `version: ${versao}\nfiles:\n  - url: ${exe}\n    sha512: abc\n    size: 11\npath: ${exe}\nsha512: abc\nreleaseDate: '2026-10-09T04:05:00.000Z'\n`;
+
+  let fiscalId = '';
+  await passo('versões: sem R2 configurado cria projeto, mas não publica; operador não acessa', async () => {
+    assert.equal((await chamar('GET', '/plataforma/versoes/r2', master)).corpo.configurado, false);
+    const r = await chamar('POST', '/plataforma/versoes/projetos', master, { nome: 'Atualização Fiscal', pasta: 'Atualizacao-Fiscal' });
+    assert.equal(r.status, 201, JSON.stringify(r.corpo));
+    assert.equal(r.corpo.projeto.pasta, 'atualizacao-fiscal');
+    assert.equal(r.corpo.importada, null);
+    fiscalId = r.corpo.projeto.id;
+    assert.equal((await chamar('POST', '/plataforma/versoes/projetos', master, { nome: 'Outro', pasta: 'atualizacao-fiscal' })).status, 409);
+    assert.equal((await chamar('POST', '/plataforma/versoes/projetos', master, { nome: 'X', pasta: 'com espaço' })).status, 400);
+    assert.equal((await enviar(fiscalId, 'App.exe', 'x')).status, 503);
+    assert.equal((await chamar('GET', '/plataforma/versoes/projetos', operador)).status, 403);
+    assert.equal((await enviar(fiscalId, 'App.exe', 'x', operador)).status, 403);
+  });
+
+  // R2 falso em memória: API S3 (PUT/HEAD/list) em /s3/<bucket>/<chave> e leitura pública em /pub/<chave>
+  const { createServer } = await import('node:http');
+  const objetos = new Map<string, string>();
+  const s3 = createServer((req, res) => {
+    const url = new URL(req.url!, 'http://x');
+    const caminho = decodeURIComponent(url.pathname);
+    if (caminho.startsWith('/pub/')) {
+      const o = objetos.get(caminho.slice(5));
+      res.writeHead(o === undefined ? 404 : 200).end(o ?? '');
+      return;
+    }
+    const chave = caminho.replace(/^\/s3\/teste\/?/, '');
+    if (!req.headers.authorization?.startsWith('AWS4-HMAC-SHA256')) return void res.writeHead(403).end('<Error><Code>AccessDenied</Code></Error>');
+    if (req.method === 'GET' && !chave) return void res.writeHead(200).end('<ListBucketResult/>');
+    if (req.method === 'HEAD') return void res.writeHead(objetos.has(chave) ? 200 : 404).end();
+    // Pasta "proibida/": simula o R2 recusando a gravação (token sem permissão)
+    if (req.method === 'PUT' && chave.startsWith('proibida/')) return void res.writeHead(403).end('<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>');
+    if (req.method === 'PUT') {
+      const partes: Buffer[] = [];
+      req.on('data', (p: Buffer) => partes.push(p)).on('end', () => {
+        objetos.set(chave, Buffer.concat(partes).toString('utf8'));
+        res.writeHead(200).end();
+      });
+      return;
+    }
+    res.writeHead(400).end();
+  }).listen(0);
+  await new Promise((r) => s3.once('listening', r));
+  const portaS3 = (s3.address() as AddressInfo).port;
+  Object.assign(env, {
+    R2_ACCESS_KEY_ID: 'k',
+    R2_SECRET_ACCESS_KEY: 's',
+    R2_BUCKET: 'teste',
+    R2_ENDPOINT: `http://127.0.0.1:${portaS3}/s3`,
+    R2_URL_PUBLICA: `http://127.0.0.1:${portaS3}/pub`,
+  });
+
+  try {
+    await passo('versões: conexão e importação do que já estava publicado na pasta', async () => {
+      assert.equal((await chamar('GET', '/plataforma/versoes/r2', master)).corpo.configurado, true);
+      assert.equal((await chamar('POST', '/plataforma/versoes/r2/testar', master)).status, 200);
+      objetos.set('legado/latest.yml', `${yml('1.0.3')}releaseNotes: |-\n  Correção A\n  Correção B\n`);
+      const r = await chamar('POST', '/plataforma/versoes/projetos', master, { nome: 'Legado', pasta: 'legado' });
+      assert.equal(r.status, 201, JSON.stringify(r.corpo));
+      assert.equal(r.corpo.importada, '1.0.3');
+      assert.equal(r.corpo.projeto.versaoAtual, '1.0.3');
+      assert.equal(r.corpo.projeto.versoes[0].notas, 'Correção A\nCorreção B');
+      assert.deepEqual(r.corpo.projeto.versoes[0].arquivos, [{ nome: 'App-Setup-1.0.3.exe', tamanho: 11 }]);
+      // A pasta do projeto é criada no bucket (objeto "pasta/") e conferida
+      assert.equal(r.corpo.pastaCriada, true);
+      assert.ok(objetos.has('legado/'), 'pasta criada no bucket');
+      // Se o R2 recusar a criação da pasta, o projeto não é criado
+      const recusada = await chamar('POST', '/plataforma/versoes/projetos', master, { nome: 'Sem permissão', pasta: 'proibida' });
+      assert.equal(recusada.status, 502, JSON.stringify(recusada.corpo));
+      assert.match(recusada.corpo.erro, /pasta proibida\/ no bucket/);
+      assert.ok(!((await chamar('GET', '/plataforma/versoes/projetos', master)).corpo as { pasta: string }[]).some((x) => x.pasta === 'proibida'), 'projeto não ficou gravado');
+    });
+
+    await passo('versões: envia instaladores, publica, recusa versão menor/repetida/sem instalador e volta versão', async () => {
+      assert.equal((await enviar(fiscalId, 'latest.yml', 'x')).status, 400, 'latest.yml só pela publicação');
+      assert.equal((await enviar(fiscalId, '../fora.exe', 'x')).status, 400);
+      assert.equal((await enviar(fiscalId, 'App-Setup-1.0.0.exe', 'instalador')).status, 200);
+      assert.equal(objetos.get('atualizacao-fiscal/App-Setup-1.0.0.exe'), 'instalador');
+
+      const arquivos = [{ nome: 'App-Setup-1.0.0.exe', tamanho: 10 }];
+      const p1 = await chamar('POST', `/plataforma/versoes/projetos/${fiscalId}/versoes`, master, { latestYml: yml('1.0.0'), notas: 'Primeira versão', arquivos });
+      assert.equal(p1.status, 201, JSON.stringify(p1.corpo));
+      assert.equal(p1.corpo.versaoAtual, '1.0.0');
+      assert.match(objetos.get('atualizacao-fiscal/latest.yml')!, /releaseNotes: \|-\n {2}Primeira versão/);
+      assert.equal(p1.corpo.versoes[0].publicadaPor, 'Administrador');
+
+      const repetida = await chamar('POST', `/plataforma/versoes/projetos/${fiscalId}/versoes`, master, { latestYml: yml('1.0.0'), arquivos });
+      assert.equal(repetida.status, 409);
+      const menor = await chamar('POST', `/plataforma/versoes/projetos/${fiscalId}/versoes`, master, { latestYml: yml('0.9.0'), arquivos });
+      assert.equal(menor.status, 400);
+      const semExe = await chamar('POST', `/plataforma/versoes/projetos/${fiscalId}/versoes`, master, { latestYml: yml('1.0.1'), arquivos });
+      assert.equal(semExe.status, 400);
+      assert.match(semExe.corpo.erro, /Falta App-Setup-1\.0\.1\.exe/);
+      assert.equal((await chamar('POST', `/plataforma/versoes/projetos/${fiscalId}/versoes`, master, { latestYml: 'sem versão', arquivos })).status, 400);
+
+      await enviar(fiscalId, 'App-Setup-1.0.1.exe', 'instalador 2');
+      const p2 = await chamar('POST', `/plataforma/versoes/projetos/${fiscalId}/versoes`, master, { latestYml: yml('1.0.1'), notas: '', arquivos });
+      assert.equal(p2.status, 201, JSON.stringify(p2.corpo));
+      assert.equal(p2.corpo.versoes.length, 2);
+      assert.equal((await chamar('GET', `/plataforma/versoes/projetos/${fiscalId}/publicado`, master)).corpo.versao, '1.0.1');
+
+      const v100 = p2.corpo.versoes.find((v: { versao: string }) => v.versao === '1.0.0');
+      const volta = await chamar('POST', `/plataforma/versoes/projetos/${fiscalId}/versoes/${v100.id}/atual`, master);
+      assert.equal(volta.status, 200, JSON.stringify(volta.corpo));
+      assert.equal(volta.corpo.versaoAtual, '1.0.0');
+      assert.match(objetos.get('atualizacao-fiscal/latest.yml')!, /^version: 1\.0\.0/);
+      assert.equal((await chamar('GET', `/plataforma/versoes/projetos/${fiscalId}/publicado`, master)).corpo.versao, '1.0.0');
+
+      const lista = await chamar('GET', '/plataforma/versoes/projetos', master);
+      const fiscal = lista.corpo.find((p: { id: string }) => p.id === fiscalId);
+      assert.equal(fiscal.totalVersoes, 2);
+      assert.ok(fiscal.ultimaPublicacao);
+
+      const logs = (await chamar('GET', '/plataforma/logs?entidade=app_projetos&acao=alteracao', master)).corpo.itens as Log[];
+      assert.ok(logs.some((l) => l.depois?.versaoAtual === '1.0.0' && l.antes?.versaoAtual === '1.0.1'), 'troca de versão no log');
+    });
+
+    await passo('versões: excluir projeto remove o histórico e mantém os arquivos no bucket', async () => {
+      assert.equal((await chamar('DELETE', `/plataforma/versoes/projetos/${fiscalId}`, master)).status, 204);
+      assert.equal((await chamar('GET', `/plataforma/versoes/projetos/${fiscalId}`, master)).status, 404);
+      assert.ok(objetos.has('atualizacao-fiscal/latest.yml'));
+    });
+  } finally {
+    s3.close();
+    Object.assign(env, r2Original);
+  }
+
+  await passo('logs são imutáveis (a aplicação não altera nem exclui)', async () => {
+    const { comPlataforma } = await import('../db/contexto.js');
+    const { sql } = await import('kysely');
+    const contar = (onde = '') => comPlataforma(undefined, async (trx) => Number((await sql.raw<{ n: string }>(`select count(*) as n from logs ${onde}`).execute(trx)).rows[0].n));
+    const antes = await contar();
+    // sql.raw (protocolo simples): o PGlite dos testes desloca as respostas após erro no protocolo estendido
+    await comPlataforma(undefined, (trx) => sql.raw('delete from logs').execute(trx)).catch(() => undefined);
+    await comPlataforma(undefined, (trx) => sql.raw("update logs set usuario_nome = 'x'").execute(trx)).catch(() => undefined);
+    assert.equal(await contar(), antes);
+    assert.equal(await contar("where usuario_nome = 'x'"), 0);
+  });
+
+  console.log(`\n${ok} verificações OK`);
+} catch (e) {
+  console.error(`\n✗ falhou após ${ok} verificações:`, e instanceof Error ? e.message : e);
+  process.exitCode = 1;
+} finally {
+  servidor.close();
+  await pool.end();
+}

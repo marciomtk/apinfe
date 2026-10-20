@@ -1,0 +1,8 @@
+node_modules/
+dist/
+tmp/
+.env
+certificado/
+*.pfx
+*.p12
+data/

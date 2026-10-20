@@ -1,0 +1,124 @@
+import { Router, type Request } from 'express';
+import { naoAutenticado } from '../../../core/erros.js';
+import { noTenant, validar, zUuid } from '../../../core/http.js';
+import {
+  abrirCaixa,
+  estadoCaixas,
+  desfaturar,
+  estornar,
+  receber,
+  recebimentosDe,
+  fecharCaixa,
+  linhasConferencia,
+  reabrirCaixa,
+  listarSessoes,
+  obterSessao,
+  registrarVenda,
+  sangria,
+  suprimento,
+  type UsuarioCaixa,
+  zAbrir,
+  zEstornar,
+  zReceber,
+  zFechar,
+  zFiltroSessoes,
+  zMovimentoGaveta,
+  zVenda,
+} from './caixa.js';
+
+/** /api/caixa — frente de caixa: caixas, abertura/fechamento, suprimento, sangria, vendas e faturamento */
+export const caixaRotas = Router();
+
+const usuario = (req: Request): UsuarioCaixa => {
+  const u = req.usuario;
+  if (!u || u.escopo !== 'tenant') throw naoAutenticado();
+  return { id: u.id, perfil: u.perfil };
+};
+const sessaoDaUrl = (req: Request) => validar(zUuid, req.params.id);
+
+// GET /api/caixa → caixas com a situação (aberto/fechado), gaveta e se o usuário pode operá-lo
+caixaRotas.get('/', async (req, res) => {
+  res.json(await noTenant(req, (trx) => estadoCaixas(trx, usuario(req))));
+});
+
+// POST /api/caixa/abrir { contaId, valor } → sessão aberta
+caixaRotas.post('/abrir', async (req, res) => {
+  const d = validar(zAbrir, req.body);
+  res.status(201).json(await noTenant(req, (trx) => abrirCaixa(trx, d, usuario(req))));
+});
+
+// GET /api/caixa/sessoes?de&ate&contaId → aberturas do período (sem os movimentos)
+caixaRotas.get('/sessoes', async (req, res) => {
+  const f = validar(zFiltroSessoes, req.query);
+  res.json(await noTenant(req, (trx) => listarSessoes(trx, f)));
+});
+
+// GET /api/caixa/sessoes/:id → abertura com resumo e movimentos
+caixaRotas.get('/sessoes/:id', async (req, res) => {
+  const id = sessaoDaUrl(req);
+  res.json(await noTenant(req, (trx) => obterSessao(trx, id)));
+});
+
+caixaRotas.post('/sessoes/:id/suprimento', async (req, res) => {
+  const id = sessaoDaUrl(req);
+  const d = validar(zMovimentoGaveta, req.body);
+  res.json(await noTenant(req, (trx) => suprimento(trx, id, d, usuario(req))));
+});
+
+caixaRotas.post('/sessoes/:id/sangria', async (req, res) => {
+  const id = sessaoDaUrl(req);
+  const d = validar(zMovimentoGaveta, req.body);
+  res.json(await noTenant(req, (trx) => sangria(trx, id, d, usuario(req))));
+});
+
+// GET /api/caixa/sessoes/:id/conferencia → linhas da conferência do fechamento (forma e valor esperado)
+caixaRotas.get('/sessoes/:id/conferencia', async (req, res) => {
+  const id = sessaoDaUrl(req);
+  const linhas = await noTenant(req, (trx) => linhasConferencia(trx, id));
+  res.json(linhas.map(({ chave, nome, sistema, dinheiro }) => ({ chave, nome, sistema, dinheiro })));
+});
+
+caixaRotas.post('/sessoes/:id/fechar', async (req, res) => {
+  const id = sessaoDaUrl(req);
+  const d = validar(zFechar, req.body);
+  res.json(await noTenant(req, (trx) => fecharCaixa(trx, id, d, usuario(req))));
+});
+
+// POST /api/caixa/sessoes/:id/reabrir — reabre uma abertura fechada, se o caixa não estiver aberto (só administrador)
+caixaRotas.post('/sessoes/:id/reabrir', async (req, res) => {
+  const id = sessaoDaUrl(req);
+  res.json(await noTenant(req, (trx) => reabrirCaixa(trx, id, usuario(req))));
+});
+
+// POST /api/caixa/sessoes/:id/vendas — venda do PDV paga no caixa
+caixaRotas.post('/sessoes/:id/vendas', async (req, res) => {
+  const id = sessaoDaUrl(req);
+  const d = validar(zVenda, req.body);
+  res.status(201).json(await noTenant(req, (trx) => registrarVenda(trx, id, d, usuario(req))));
+});
+
+// POST /api/caixa/sessoes/:id/receber { lancamentoId?, cabecalho, pagamentos, origem, origemId } → { lancamentoId }
+// Entrada parcial ou faturamento da OS: pagamentos novos viram parcelas; à vista entra recebido no caixa
+caixaRotas.post('/sessoes/:id/receber', async (req, res) => {
+  const id = sessaoDaUrl(req);
+  const d = validar(zReceber, req.body);
+  res.status(201).json(await noTenant(req, (trx) => receber(trx, id, d, usuario(req))));
+});
+
+// GET /api/caixa/recebimentos/:lancamentoId → { pagos: [...], aberto } (pagamentos e de qual caixa vieram)
+caixaRotas.get('/recebimentos/:lancamentoId', async (req, res) => {
+  const id = validar(zUuid, req.params.lancamentoId);
+  res.json(await noTenant(req, (trx) => recebimentosDe(trx, id)));
+});
+
+// POST /api/caixa/estornar { lancamentoId, numero, sessaoId?, categoriaId?, observacao } → { modo }
+caixaRotas.post('/estornar', async (req, res) => {
+  const d = validar(zEstornar, req.body);
+  res.json(await noTenant(req, (trx) => estornar(trx, d, usuario(req))));
+});
+
+// POST /api/caixa/desfaturar/:lancamentoId → { lancamentoId | null } (tira o que está em aberto)
+caixaRotas.post('/desfaturar/:lancamentoId', async (req, res) => {
+  const id = validar(zUuid, req.params.lancamentoId);
+  res.json(await noTenant(req, (trx) => desfaturar(trx, id)));
+});

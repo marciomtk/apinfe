@@ -1,0 +1,110 @@
+import express, { Router } from 'express';
+import { env } from './config/env.js';
+import { autenticar } from './core/auth/middleware.js';
+import { cors, tratarErros } from './core/http.js';
+import { naoEncontrado } from './core/erros.js';
+import { authPlataformaRotas } from './modulos/plataforma/auth/rotas.js';
+import { usuariosPlataformaRotas } from './modulos/plataforma/usuarios/rotas.js';
+import { catalogoRotas } from './modulos/plataforma/catalogo/rotas.js';
+import { tenantsRotas } from './modulos/plataforma/tenants/rotas.js';
+import { logsRotas } from './modulos/plataforma/logs/rotas.js';
+import { versoesRotas } from './modulos/plataforma/versoes/rotas.js';
+import { cobrancasRotas, coraRotas } from './modulos/plataforma/cora/rotas.js';
+import { webhookCoraRotas } from './modulos/plataforma/cora/webhook.js';
+import { authErpRotas } from './modulos/erp/auth/rotas.js';
+import { pessoasRotas } from './modulos/erp/pessoas/rotas.js';
+import { veiculosRotas } from './modulos/erp/pessoas/veiculos.js';
+import { minhaContaRotas } from './modulos/erp/minhaConta/rotas.js';
+import { planoRotas } from './modulos/erp/plano/rotas.js';
+import { cnaesRotas, empresaRotas } from './modulos/erp/empresa/rotas.js';
+import { consultasRotas } from './modulos/consultas.js';
+import { municipiosRotas } from './modulos/municipios.js';
+import { certificadoRotas } from './modulos/erp/certificado/rotas.js';
+import { usuariosRotas } from './modulos/erp/usuarios/rotas.js';
+import { tabelasFiscaisErpRotas } from './modulos/erp/tabelasFiscais/rotas.js';
+import { arquivosRotas } from './modulos/erp/arquivos.js';
+import { logsErpRotas } from './modulos/erp/logs.js';
+import { importacoesRotas } from './modulos/erp/importacoes.js';
+import { iaPlataformaRotas } from './modulos/plataforma/ia/rotas.js';
+import { categoriasRotas, centrosRotas, contasFinanceirasRotas, financeiroRotas, formasPagamentoRotas, lancamentosRotas } from './modulos/erp/financeiro/rotas.js';
+import { caixaRotas } from './modulos/erp/caixa/rotas.js';
+import { tabelasFiscaisRotas } from './modulos/plataforma/tabelasFiscais/rotas.js';
+
+/**
+ * Monta a API. Novos módulos:
+ *  - da plataforma (área /adm): registre em `plataforma` (já exige token de plataforma);
+ *  - do ERP: registre em `erp` (já exige token de tenant; use noTenant() nas rotas).
+ */
+export function criarApp(opcoes: { rotasFiscais?: Router } = {}) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+  app.use(cors(env.CORS_ORIGENS.split(',').map((o) => o.trim())));
+
+  const api = Router();
+  api.use(express.json({ limit: '1mb' }));
+  api.get('/saude', (_req, res) => res.json({ ok: true }));
+
+  // ---------- Plataforma (/api/plataforma) ----------
+  api.use('/plataforma/auth', authPlataformaRotas);
+  const plataforma = Router();
+  plataforma.use(autenticar('plataforma'));
+  plataforma.use('/usuarios', usuariosPlataformaRotas);
+  // Antes de tenantsRotas: /tenants/disponivel e /tenants/:id/cobrancas
+  plataforma.use('/tenants', cobrancasRotas);
+  plataforma.use('/tenants', tenantsRotas);
+  plataforma.use('/cora', coraRotas);
+  plataforma.use('/ia', iaPlataformaRotas);
+  plataforma.use('/consultas', consultasRotas);
+  plataforma.use('/municipios', municipiosRotas);
+  plataforma.use('/logs', logsRotas);
+  plataforma.use('/versoes', versoesRotas);
+  plataforma.use('/tabelas-fiscais', tabelasFiscaisRotas);
+  plataforma.use('/', catalogoRotas);
+  plataforma.use(() => {
+    throw naoEncontrado('Rota não encontrada');
+  });
+  api.use('/plataforma', plataforma);
+
+  // ---------- Webhooks (sem login; cada um valida a origem) ----------
+  api.use('/webhooks/cora', webhookCoraRotas);
+
+  // ---------- ERP (/api) ----------
+  api.use('/auth', authErpRotas);
+  const erp = Router();
+  erp.use(autenticar('tenant'));
+  // Frota do cliente (antes de /pessoas: /pessoas/:id/veiculos)
+  erp.use('/pessoas/:pessoaId/veiculos', veiculosRotas);
+  erp.use('/pessoas', pessoasRotas);
+  erp.use('/minha-conta', minhaContaRotas);
+  erp.use('/plano', planoRotas);
+  erp.use('/empresa', empresaRotas);
+  erp.use('/cnaes', cnaesRotas);
+  erp.use('/consultas', consultasRotas);
+  erp.use('/municipios', municipiosRotas);
+  erp.use('/certificado', certificadoRotas);
+  erp.use('/usuarios', usuariosRotas);
+  erp.use('/tabelas-fiscais', tabelasFiscaisErpRotas);
+  erp.use('/contas-financeiras', contasFinanceirasRotas);
+  erp.use('/formas-pagamento', formasPagamentoRotas);
+  erp.use('/categorias-financeiras', categoriasRotas);
+  erp.use('/centros-custo', centrosRotas);
+  erp.use('/lancamentos', lancamentosRotas);
+  erp.use('/caixa', caixaRotas);
+  erp.use('/financeiro', financeiroRotas);
+  erp.use('/arquivos', arquivosRotas);
+  erp.use('/logs', logsErpRotas);
+  erp.use('/importacoes', importacoesRotas);
+  api.use('/', erp);
+
+  api.use(() => {
+    throw naoEncontrado('Rota não encontrada');
+  });
+  api.use(tratarErros);
+  app.use('/api', api);
+
+  // Emissão fiscal (legado, x-api-key) na raiz, como antes
+  if (opcoes.rotasFiscais) app.use(opcoes.rotasFiscais);
+
+  return app;
+}

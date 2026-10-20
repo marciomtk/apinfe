@@ -1,0 +1,701 @@
+import type { ColumnType, Generated, Insertable, Selectable, Updateable } from 'kysely';
+
+/*
+ * Tipos das tabelas para o Kysely. Nomes em camelCase (o CamelCasePlugin converte para
+ * snake_case no banco). Ao criar uma migração, declare a tabela aqui.
+ */
+
+/** Gerado pelo banco: opcional no insert, não muda no update */
+type Auto<T> = ColumnType<T, T | undefined, never>;
+/** numeric chega como string do driver pg; aceita number ao gravar */
+type Decimal = ColumnType<string, number | string, number | string>;
+/** date chega como string 'AAAA-MM-DD' (ver conexao.ts) */
+type Data = string;
+
+/** Colunas padrão de toda tabela de tenant (preenchidas pelos triggers do banco) */
+interface ColunasTenant {
+  id: Generated<string>;
+  tenantId: Auto<string>;
+  codigo: Auto<string>; // bigint chega como string
+  criadoEm: Auto<Date>;
+  atualizadoEm: Auto<Date>;
+  criadoPor: Auto<string | null>;
+  atualizadoPor: Auto<string | null>;
+}
+
+/** Campo personalizado da OS definido pela empresa */
+export interface CampoOS {
+  id: string;
+  rotulo: string;
+  tipo: 'texto' | 'numero';
+  usarMascara: boolean;
+  /** 9 = número, A = letra, * = letra ou número; o resto é fixo (ex.: AAA-9A99) */
+  mascara: string;
+}
+
+export interface TenantsTabela {
+  id: Generated<string>;
+  codigo: Auto<string>;
+  tipoPessoa: 'juridica' | 'fisica';
+  documento: string;
+  nome: string;
+  razaoSocial: Generated<string>;
+  inscricaoEstadual: Generated<string>;
+  email: string;
+  telefone: Generated<string>;
+  cep: Generated<string>;
+  logradouro: Generated<string>;
+  numero: Generated<string>;
+  complemento: Generated<string>;
+  bairro: Generated<string>;
+  cidade: Generated<string>;
+  /** Código IBGE do município (cMun da NF-e); null = não informado */
+  cidadeIbge: Generated<number | null>;
+  uf: Generated<string>;
+  situacao: Generated<'ativo' | 'suspenso' | 'cancelado'>;
+  observacoes: Generated<string>;
+  /** Dados da empresa preenchidos no ERP ("Configurar dados da empresa") */
+  cnae: Generated<string>;
+  dataFundacao: Generated<Data | null>;
+  regime: Generated<RegimeTributacao>;
+  optanteMei: Generated<boolean>;
+  vendeProduto: Generated<boolean>;
+  vendeServico: Generated<boolean>;
+  /** Campos personalizados da ordem de serviço (até 10) */
+  osCampos: ColumnType<CampoOS[], string | undefined, string>;
+  /** Frota de veículos no cadastro do cliente (oficinas) */
+  habilitarFrota: Generated<boolean>;
+  criadoEm: Auto<Date>;
+  atualizadoEm: Auto<Date>;
+}
+
+/** simples = Simples Nacional; simples_excesso = Simples com excesso de receita bruta; normal = Regime Normal */
+export type RegimeTributacao = 'simples' | 'simples_excesso' | 'normal';
+
+/** Subclasses da CNAE (IBGE), ex.: 7312-2/00 */
+export interface CnaesTabela {
+  codigo: string;
+  descricao: string;
+}
+
+export interface ProdutosTabela {
+  id: Generated<string>;
+  codigo: Generated<string>;
+  nome: string;
+  descricao: Generated<string>;
+  ativo: Generated<boolean>;
+  criadoEm: Auto<Date>;
+  atualizadoEm: Auto<Date>;
+}
+
+export type Periodicidade = 'mensal' | 'trimestral' | 'semestral' | 'anual';
+
+export interface PlanosTabela {
+  id: Generated<string>;
+  produtoId: string;
+  nome: string;
+  descricao: Generated<string>;
+  valor: Decimal;
+  periodicidade: Generated<Periodicidade>;
+  limiteUsuarios: Generated<number>;
+  /** Card em destaque ("Mais popular") */
+  destaque: Generated<boolean>;
+  /** Ordem dos cards */
+  ordem: Generated<number>;
+  ativo: Generated<boolean>;
+  criadoEm: Auto<Date>;
+  atualizadoEm: Auto<Date>;
+}
+
+/** Recurso de um produto (ex.: "Emissão de NF-e"); o plano marca os que inclui */
+export interface RecursosTabela {
+  id: Generated<string>;
+  produtoId: string;
+  nome: string;
+  descricao: Generated<string>;
+  ordem: Generated<number>;
+  ativo: Generated<boolean>;
+  criadoEm: Auto<Date>;
+  atualizadoEm: Auto<Date>;
+}
+
+export interface PlanosRecursosTabela {
+  planoId: string;
+  recursoId: string;
+}
+
+export interface UsuariosPlataformaTabela {
+  id: Generated<string>;
+  nome: string;
+  usuario: string;
+  email: string | null;
+  senhaHash: string;
+  tipo: 'master' | 'operador';
+  resetSenhaTokenHash: Generated<string | null>;
+  resetSenhaExpiraEm: Generated<Date | null>;
+  ativo: Generated<boolean>;
+  criadoEm: Auto<Date>;
+  atualizadoEm: Auto<Date>;
+}
+
+export interface ContratosTabela extends ColunasTenant {
+  produtoId: string;
+  planoId: string;
+  valor: Decimal;
+  dataInicio: Data;
+  dataVencimento: Data;
+  diaCobranca: number;
+}
+
+export interface UsuariosTabela extends ColunasTenant {
+  nome: string;
+  /** Login (único no sistema todo) */
+  usuario: string;
+  /** Boas-vindas e "Esqueci minha senha" */
+  email: string;
+  cpf: Generated<string>;
+  celular: Generated<string>;
+  perfil: Generated<'administrador' | 'usuario'>;
+  /** Perfil de acesso (permissões); acompanha `perfil` (administrador ou não) */
+  perfilAcessoId: Generated<string | null>;
+  /** Recebe por e-mail as notificações das atividades */
+  notificacoes: Generated<boolean>;
+  /** null = usuário criado antes da senha obrigatória: define a senha pelo "Esqueci minha senha" */
+  senhaHash: string | null;
+  resetSenhaTokenHash: Generated<string | null>;
+  resetSenhaExpiraEm: Generated<Date | null>;
+  ativo: Generated<boolean>;
+}
+
+export interface ContatoPessoa {
+  nome: string;
+  email: string;
+  telefoneComercial: string;
+  telefoneCelular: string;
+  cargo: string;
+}
+
+export interface PessoasTabela extends ColunasTenant {
+  tipoPessoa: Generated<'juridica' | 'fisica' | 'estrangeira'>;
+  documento: Generated<string>;
+  nome: string;
+  razaoSocial: Generated<string>;
+  cliente: Generated<boolean>;
+  fornecedor: Generated<boolean>;
+  transportadora: Generated<boolean>;
+  /** Telefone comercial (só dígitos) */
+  telefone: Generated<string>;
+  inscricaoEstadual: Generated<string>;
+  emails: Generated<string[]>;
+  telefoneCelular: Generated<string>;
+  whatsapp: Generated<string>;
+  cobrancaEmails: Generated<string[]>;
+  dataAbertura: Data | null;
+  rg: Generated<string>;
+  optanteSimples: Generated<boolean>;
+  /** indIEDest da NF-e: '1' contribuinte, '2' isento, '9' não contribuinte */
+  indicadorIe: Generated<'' | '1' | '2' | '9'>;
+  inscricaoMunicipal: Generated<string>;
+  inscricaoSuframa: Generated<string>;
+  pais: Generated<string>;
+  contatos: ColumnType<ContatoPessoa[], string | undefined, string>;
+  cep: Generated<string>;
+  logradouro: Generated<string>;
+  numero: Generated<string>;
+  complemento: Generated<string>;
+  bairro: Generated<string>;
+  cidade: Generated<string>;
+  /** Código IBGE do município (cMun da NF-e); null = não informado */
+  cidadeIbge: Generated<number | null>;
+  uf: Generated<string>;
+  observacoes: Generated<string>;
+  ativo: Generated<boolean>;
+}
+
+export type AcaoLog = 'inclusao' | 'alteracao' | 'exclusao' | 'login' | 'login_falhou';
+
+/** Logs de auditoria: gravados pelo trigger tg_log (0007) e, para login, por registrarLogin() */
+export interface LogsTabela {
+  id: Generated<string>; // bigint chega como string
+  criadoEm: Auto<Date>;
+  escopo: 'plataforma' | 'erp' | 'sistema';
+  tenantId: string | null;
+  usuarioId: string | null;
+  usuarioNome: Generated<string>;
+  usuarioLogin: Generated<string>;
+  acao: AcaoLog;
+  entidade: Generated<string>;
+  registroId: Generated<string>;
+  registroDescricao: Generated<string>;
+  antes: ColumnType<Record<string, unknown> | null, string | null | undefined, never>;
+  depois: ColumnType<Record<string, unknown> | null, string | null | undefined, never>;
+}
+
+/** App Electron cujas versões são publicadas no R2 (área /adm) */
+export interface AppProjetosTabela {
+  id: Generated<string>;
+  nome: string;
+  pasta: string;
+  descricao: Generated<string>;
+  versaoAtual: Generated<string | null>;
+  criadoEm: Auto<Date>;
+  atualizadoEm: Auto<Date>;
+}
+
+export type ArquivoVersao = { nome: string; tamanho: number };
+
+export interface AppVersoesTabela {
+  id: Generated<string>;
+  projetoId: string;
+  versao: string;
+  notas: Generated<string>;
+  /** jsonb: grave com JSON.stringify */
+  arquivos: ColumnType<ArquivoVersao[], string, string>;
+  latestYml: string;
+  publicadaEm: ColumnType<Date, Date | string | undefined, never>;
+  publicadaPor: string | null;
+}
+
+/** Credenciais da Integração Direta da Cora (um registro só, id = 1) */
+export interface IntegracaoIaTabela {
+  id: Generated<number>;
+  provedor: 'gemini';
+  modelo: string;
+  /** Ver core/cifra.ts */
+  chaveCifrada: string;
+  chaveFinal: Generated<string>;
+  atualizadoEm: Generated<Date>;
+  atualizadoPor: string | null;
+}
+
+export interface IntegracaoCoraTabela {
+  id: Generated<number>;
+  ambiente: 'stage' | 'producao';
+  clientId: string;
+  certificado: string;
+  /** Ver core/cifra.ts */
+  chavePrivadaCifrada: string;
+  certificadoValidade: Date | null;
+  multaPercentual: Decimal;
+  jurosMensal: Decimal;
+  /** Parte final (secreta) da URL do webhook */
+  webhookSegredo: Generated<string | null>;
+  webhookEndpointId: Generated<string | null>;
+  webhookUrl: Generated<string | null>;
+  atualizadoEm: Generated<Date>;
+  atualizadoPor: string | null;
+}
+
+export type SituacaoCobranca = 'aberto' | 'pago' | 'atrasado' | 'cancelado';
+
+/** Boleto emitido para um cliente (tabela de tenant) */
+export interface CobrancasTabela extends ColunasTenant {
+  contratoId: string | null;
+  gateway: Generated<string>;
+  gatewayId: string;
+  ambiente: 'stage' | 'producao';
+  descricao: Generated<string>;
+  valor: Decimal;
+  vencimento: Data;
+  situacao: Generated<SituacaoCobranca>;
+  urlBoleto: Generated<string>;
+  linhaDigitavel: Generated<string>;
+  pixCopiaCola: Generated<string>;
+  valorPago: ColumnType<string | null, number | string | null | undefined, number | string | null>;
+  pagoEm: Generated<Data | null>;
+  /** Última vez que a situação veio da Cora */
+  consultadoEm: Generated<Date | null>;
+}
+
+/** Logo da empresa (PNG recortado); fora de tenants para não pesar o log */
+export interface EmpresasMarcaTabela {
+  empresaId: string;
+  imagem: Buffer;
+  tipo: Generated<'image/png'>;
+  atualizadoEm: Generated<Date>;
+  atualizadoPor: string | null;
+}
+
+/** Foto de perfil do usuário do ERP (PNG 128 px) */
+export interface UsuariosAvatarTabela {
+  usuarioId: string;
+  empresaId: string;
+  imagem: Buffer;
+  atualizadoEm: Generated<Date>;
+}
+
+/** Certificado A1 da empresa: arquivo e senha cifrados (core/cifra.ts) */
+export interface CertificadosDigitaisTabela {
+  empresaId: string;
+  arquivoNome: string;
+  pfxCifrado: string;
+  senhaCifrada: string;
+  titular: Generated<string>;
+  cnpjTitular: Generated<string>;
+  validoDe: Date;
+  validoAte: Date;
+  atualizadoEm: Generated<Date>;
+  atualizadoPor: string | null;
+}
+
+/** Perfil de acesso do ERP (por empresa): lista de permissões; o Administrador tem tudo */
+export interface PerfisAcessoTabela extends ColunasTenant {
+  nome: string;
+  administrador: Generated<boolean>;
+  /** text[]: ids das permissões (ex.: 'fin.pagar') */
+  permissoes: ColumnType<string[], string[] | undefined, string[]>;
+}
+
+/** IBPT: carga tributária aproximada por NCM/NBS/LC 116 e UF (compartilhada por todas as empresas) */
+export interface IbptTabela {
+  uf: string;
+  codigo: string;
+  ex: Generated<string>;
+  /** 0 = NCM, 1 = NBS, 2 = LC 116 */
+  tipo: number;
+  descricao: Generated<string>;
+  nacionalFederal: Decimal;
+  importadosFederal: Decimal;
+  estadual: Decimal;
+  municipal: Decimal;
+  vigenciaInicio: Data | null;
+  vigenciaFim: Data | null;
+  versao: Generated<string>;
+  fonte: Generated<string>;
+}
+
+/** cClassTrib do IBS/CBS (nacional, compartilhada) */
+export interface CclasstribTabela {
+  codigo: string;
+  cst: string;
+  descricaoCst: Generated<string>;
+  descricao: Generated<string>;
+  pRedIbs: Decimal;
+  pRedCbs: Decimal;
+  tipoAliquota: Generated<string>;
+  indNfe: Generated<boolean>;
+  indNfce: Generated<boolean>;
+  inicioVigencia: Data | null;
+  fimVigencia: Data | null;
+  link: Generated<string>;
+  dados: ColumnType<Record<string, unknown>, string, string>;
+}
+
+export type TabelaCodigoFiscal = 'cfop' | 'csosn' | 'cst_icms' | 'cst_ipi' | 'cst_pis' | 'cst_cofins';
+
+/** CFOP, CSOSN e CSTs (compartilhados; alimentam os combos do ERP) */
+export interface CodigosFiscaisTabela {
+  tabela: TabelaCodigoFiscal;
+  codigo: string;
+  descricao: Generated<string>;
+  uso: Generated<'entrada' | 'saida' | 'ambos'>;
+  vigenciaInicio: Generated<Data>;
+  vigenciaFim: Data | null;
+}
+
+export interface TabelasFiscaisSincTabela {
+  tabela: 'ibpt' | 'cclasstrib' | 'municipios' | Exclude<TabelaCodigoFiscal, 'csosn'>;
+  uf: Generated<string>;
+  versao: Generated<string>;
+  total: Generated<number>;
+  vigenciaFim: Data | null;
+  sincronizadoEm: Date | null;
+  sincronizadoPor: string | null;
+  erro: Generated<string>;
+  erroEm: Date | null;
+  hash: Generated<string>;
+  versaoData: Data | null;
+}
+
+export type TipoContaFinanceira = 'corrente' | 'caixinha' | 'cofre' | 'cartao' | 'investimento' | 'poupanca' | 'recebimento' | 'aplicacao' | 'outras';
+
+/** Contas financeiras da empresa (onde o dinheiro está); 'caixa'/'cofre' = contas de sistema da frente de caixa */
+export interface ContasFinanceirasTabela extends ColunasTenant {
+  tipo: TipoContaFinanceira;
+  nome: string;
+  sistema: Generated<'' | 'caixa' | 'cofre'>;
+  padrao: Generated<boolean>;
+  ativo: Generated<boolean>;
+  banco: Generated<string>;
+  agencia: Generated<string>;
+  numeroConta: Generated<string>;
+  modalidade: Generated<'' | 'PJ' | 'PF'>;
+  integracao: Generated<'manual' | 'automatica'>;
+  inicioLancamentos: Generated<Data>;
+  saldoInicial: ColumnType<string, number | string | undefined, number | string>;
+  cartaoUltimos4: Generated<string>;
+  cartaoBandeira: Generated<string>;
+  cartaoEmissor: Generated<string>;
+  cartaoContaPagamentoId: string | null;
+  cartaoDiaFechamento: number | null;
+  cartaoDiaVencimento: number | null;
+  contaVinculadaId: string | null;
+  empresaRecebimento: Generated<string>;
+  /** Caixinha usada como caixa da frente de caixa (a conta de sistema "Caixa Diário" sempre é) */
+  frenteCaixa: Generated<boolean>;
+}
+
+/** Usuários que podem operar um caixa (sem nenhum = todos) */
+export interface ContaCaixaUsuariosTabela extends ColunasTenant {
+  contaId: string;
+  usuarioId: string;
+}
+
+/** Abertura de um caixa até o fechamento (só uma aberta por caixa) */
+export interface CaixaSessoesTabela extends ColunasTenant {
+  contaId: string;
+  abertaEm: Generated<Date>;
+  abertaPor: string | null;
+  valorInicial: ColumnType<string, number | string | undefined, number | string>;
+  fechadaEm: Date | null;
+  fechadaPor: string | null;
+  conferido: ColumnType<string | null, number | string | null | undefined, number | string | null>;
+  sistema: ColumnType<string | null, number | string | null | undefined, number | string | null>;
+  /** Dinheiro deixado na gaveta no fechamento (base da próxima abertura) */
+  deixado: ColumnType<string | null, number | string | null | undefined, number | string | null>;
+  /** Conferência por forma no fechamento */
+  conferencia: ColumnType<LinhaConferencia[], string | undefined, string>;
+  /** Lançamentos (quebra/sobra) e movimentos (retirada) gerados no fechamento */
+  ajustes: ColumnType<{ lancamentos?: string[]; movimentos?: string[] }, string | undefined, string>;
+}
+
+export interface LinhaConferencia {
+  chave: string;
+  nome: string;
+  sistema: number;
+  conferido: number;
+  diferenca: number;
+}
+
+/** Dinheiro que muda de conta (não é receita nem despesa); hoje gerada pelo suprimento/sangria do caixa */
+export interface TransferenciasTabela extends ColunasTenant {
+  data: Data;
+  contaOrigemId: string;
+  contaDestinoId: string;
+  valor: ColumnType<string, number | string, number | string>;
+  descricao: string;
+  observacao: Generated<string>;
+  caixaMovimentoId: string | null;
+}
+
+export type TipoMovCaixa = 'abertura' | 'suprimento' | 'sangria' | 'venda' | 'recebimento' | 'devolucao';
+export type GrupoMovCaixa = 'dinheiro' | 'credito' | 'debito' | 'pix' | 'outros';
+
+export interface CaixaMovimentosTabela extends ColunasTenant {
+  sessaoId: string;
+  data: Generated<Date>;
+  tipo: TipoMovCaixa;
+  grupo: Generated<GrupoMovCaixa>;
+  descricao: string;
+  observacao: Generated<string>;
+  valor: ColumnType<string, number | string, number | string>;
+  formaPagamentoId: string | null;
+  contaId: string | null;
+  origem: Generated<'manual' | 'pdv' | 'ordem_servico'>;
+  origemId: Generated<string>;
+  lancamentoId: string | null;
+  /** Parcela do lançamento paga por este recebimento (ou devolvida) */
+  parcelaNumero: number | null;
+  /** Devolução: despesa lançada hoje para devolver o valor */
+  estornoLancamentoId: string | null;
+}
+
+/** Formas de pagamento: conta onde o valor cai (null = conta padrão) e meio de pagamento da NF-e (tPag) */
+export interface FormasPagamentoTabela extends ColunasTenant {
+  nome: string;
+  meioNfe: Generated<string>;
+  contaFinanceiraId: string | null;
+  ativo: Generated<boolean>;
+  sistema: Generated<boolean>;
+  ordem: Generated<number>;
+  prazoDias: Generated<number>;
+  maxParcelas: Generated<number>;
+  taxaAdministrativa: Generated<string>;
+  geraQuitado: Generated<boolean>;
+  ocultarVenda: Generated<boolean>;
+  permitePos: Generated<boolean>;
+  ocultarCardapio: Generated<boolean>;
+}
+
+/** Estados (tabela pública fixa; código IBGE de 2 dígitos) */
+export interface EstadosTabela {
+  codigo: number;
+  sigla: string;
+  nome: string;
+  regiao: string;
+}
+
+/** Municípios do IBGE (tabela pública) */
+export interface MunicipiosTabela {
+  codigo: number;
+  nome: string;
+  uf: string;
+}
+
+/** Plano de contas da empresa (árvore); dre = categoria do plano padrão */
+export interface CategoriasFinanceirasTabela extends ColunasTenant {
+  tipo: 'receita' | 'despesa';
+  nome: string;
+  paiId: string | null;
+  dre: Generated<boolean>;
+}
+
+/** Categoria de cada operação automática (fretes, juros, multas…) */
+export interface CategoriasPadraoTabela extends ColunasTenant {
+  operacao: string;
+  categoriaId: string | null;
+}
+
+/** Centros de custo da empresa */
+export interface CentrosCustoTabela extends ColunasTenant {
+  nome: string;
+  codigoCentro: Generated<string>;
+  ativo: Generated<boolean>;
+}
+
+type Dinheiro = ColumnType<string, number | string, number | string>;
+
+/** Lançamento financeiro (contas a pagar = despesa; contas a receber = receita) */
+export interface LancamentosTabela extends ColunasTenant {
+  tipo: 'despesa' | 'receita';
+  pessoaId: string | null;
+  competencia: Data;
+  descricao: string;
+  valor: Dinheiro;
+  categoriaId: string | null;
+  centroId: string | null;
+  rateio: Generated<boolean>;
+  codigoReferencia: Generated<string>;
+  repetir: Generated<boolean>;
+  recorrencia: ColumnType<Record<string, unknown> | null, string | null, string | null>;
+  parcelamento: Generated<number>;
+  intervaloDias: Generated<number>;
+  formaPagamentoId: string | null;
+  contaId: string | null;
+  observacoes: Generated<string>;
+  anexos: ColumnType<unknown[], string | undefined, string>;
+  origem: Generated<'manual' | 'compra' | 'ordem_servico' | 'importacao' | 'caixa'>;
+}
+
+export interface LancamentoRateiosTabela extends ColunasTenant {
+  lancamentoId: string;
+  ordem: number;
+  categoriaId: string;
+  centroId: string | null;
+  valor: Dinheiro;
+}
+
+export interface LancamentoParcelasTabela extends ColunasTenant {
+  lancamentoId: string;
+  numero: number;
+  vencimento: Data;
+  previsao: Data;
+  valor: Dinheiro;
+  agendado: Generated<boolean>;
+  formaPagamentoId: string | null;
+  contaId: string | null;
+  descricao: string | null;
+  observacoes: Generated<string>;
+  anexos: ColumnType<unknown[], string | undefined, string>;
+  /** Saldo marcado como perda ("Marcar como perda" em Contas a receber) */
+  perda: ColumnType<string, number | string | undefined, number | string>;
+}
+
+/** Pagamento/recebimento de uma parcela (várias por parcela = pagamento parcial) */
+export interface ParcelaBaixasTabela extends ColunasTenant {
+  parcelaId: string;
+  data: Data;
+  valor: Dinheiro;
+  juros: ColumnType<string, number | string | undefined, number | string>;
+  multa: ColumnType<string, number | string | undefined, number | string>;
+  desconto: ColumnType<string, number | string | undefined, number | string>;
+  contaId: string;
+  formaPagamentoId: string | null;
+}
+
+/** Arquivo anexado (conteúdo no bucket privado do R2) */
+export interface ArquivosTabela extends ColunasTenant {
+  nome: string;
+  tipoMime: string;
+  tamanho: number;
+  chave: string;
+}
+
+/** Veículo da frota do cliente: valores dos campos personalizados da OS (chave = id do campo) */
+export interface PessoaVeiculosTabela extends ColunasTenant {
+  pessoaId: string;
+  valores: ColumnType<Record<string, string>, string | undefined, string>;
+}
+
+export interface DocumentosImportadosTabela extends ColunasTenant {
+  arquivoId: string | null;
+  nomeArquivo: string;
+  tipoMime: string;
+  situacao: Generated<'processando' | 'pronto' | 'erro' | 'resolvido'>;
+  erro: Generated<string>;
+  /** core/ia.ts: ExtracaoDocumento */
+  extracao: unknown | null;
+  tipoLancamento: Generated<'despesa' | 'receita'>;
+  pessoaId: string | null;
+  formaPagamentoId: string | null;
+  lancamentoId: string | null;
+  enviadoPorNome: Generated<string>;
+}
+
+export interface Banco {
+  tenants: TenantsTabela;
+  produtos: ProdutosTabela;
+  planos: PlanosTabela;
+  recursos: RecursosTabela;
+  planosRecursos: PlanosRecursosTabela;
+  integracaoCora: IntegracaoCoraTabela;
+  integracaoIa: IntegracaoIaTabela;
+  cobrancas: CobrancasTabela;
+  cnaes: CnaesTabela;
+  empresasMarca: EmpresasMarcaTabela;
+  usuariosAvatar: UsuariosAvatarTabela;
+  certificadosDigitais: CertificadosDigitaisTabela;
+  perfisAcesso: PerfisAcessoTabela;
+  ibpt: IbptTabela;
+  cclasstrib: CclasstribTabela;
+  tabelasFiscaisSinc: TabelasFiscaisSincTabela;
+  codigosFiscais: CodigosFiscaisTabela;
+  contasFinanceiras: ContasFinanceirasTabela;
+  formasPagamento: FormasPagamentoTabela;
+  estados: EstadosTabela;
+  municipios: MunicipiosTabela;
+  categoriasFinanceiras: CategoriasFinanceirasTabela;
+  categoriasPadrao: CategoriasPadraoTabela;
+  centrosCusto: CentrosCustoTabela;
+  lancamentos: LancamentosTabela;
+  lancamentoRateios: LancamentoRateiosTabela;
+  lancamentoParcelas: LancamentoParcelasTabela;
+  parcelaBaixas: ParcelaBaixasTabela;
+  arquivos: ArquivosTabela;
+  documentosImportados: DocumentosImportadosTabela;
+  pessoaVeiculos: PessoaVeiculosTabela;
+  contaCaixaUsuarios: ContaCaixaUsuariosTabela;
+  caixaSessoes: CaixaSessoesTabela;
+  caixaMovimentos: CaixaMovimentosTabela;
+  transferencias: TransferenciasTabela;
+  usuariosPlataforma: UsuariosPlataformaTabela;
+  contratos: ContratosTabela;
+  usuarios: UsuariosTabela;
+  pessoas: PessoasTabela;
+  logs: LogsTabela;
+  appProjetos: AppProjetosTabela;
+  appVersoes: AppVersoesTabela;
+}
+
+export type Tenant = Selectable<TenantsTabela>;
+export type Produto = Selectable<ProdutosTabela>;
+export type Plano = Selectable<PlanosTabela>;
+export type Recurso = Selectable<RecursosTabela>;
+export type UsuarioPlataforma = Selectable<UsuariosPlataformaTabela>;
+export type Contrato = Selectable<ContratosTabela>;
+export type Usuario = Selectable<UsuariosTabela>;
+export type Pessoa = Selectable<PessoasTabela>;
+export type AppProjeto = Selectable<AppProjetosTabela>;
+export type AppVersao = Selectable<AppVersoesTabela>;
+export type NovaPessoa =Insertable<PessoasTabela>;
+export type PessoaAlteracao = Updateable<PessoasTabela>;

@@ -1,0 +1,41 @@
+{
+  "name": "api-rinoerp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "nodemon",
+    "start": "tsx src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "db:migrar": "tsx src/db/migrar.ts",
+    "db:verificar": "tsx src/db/migrar.ts --verificar",
+    "teste": "tsx src/teste.ts",
+    "status": "tsx src/status.ts",
+    "db:testar": "tsx src/db/testarIsolamento.ts",
+    "teste:api": "tsx src/testes/api.ts"
+  },
+  "dependencies": {
+    "@nfewizard/danfe": "^1.0.7",
+    "@nfewizard/nfce": "^1.0.6",
+    "aws4fetch": "^1.0.20",
+    "dotenv": "^18.0.5",
+    "express": "^5.2.1",
+    "jose": "^6.2.12",
+    "kysely": "^0.29.6",
+    "nfewizard-io": "^1.1.4",
+    "node-forge": "^1.4.0",
+    "nodemailer": "^10.0.15",
+    "pg": "^8.23.1",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.3",
+    "@types/node-forge": "^1.3.11",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "nodemon": "^3.1.14",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

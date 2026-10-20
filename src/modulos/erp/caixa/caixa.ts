@@ -332,6 +332,32 @@ async function inserirMov(
  * Suprimento: dinheiro sai da conta escolhida (cofre) e entra na gaveta; sangria: o contrário.
  * Vira transferência entre as contas (aparece no extrato e no saldo das contas, fora da DRE).
  */
+/**
+ * Dia do caixa ("aaaa-mm-dd"): data da abertura. O que entra num caixa reaberto de outro dia (venda esquecida,
+ * forma corrigida, quebra do novo fechamento) sai com a data daquele caixa, não com a de hoje.
+ */
+async function diaDoCaixa(trx: Trx, sessaoId: string) {
+  const r = await trx
+    .selectFrom('caixaSessoes')
+    .select(sql<string>`(aberta_em at time zone 'America/Sao_Paulo')::date::text`.as('dia'))
+    .where('id', '=', sessaoId)
+    .executeTakeFirstOrThrow();
+  return r.dia;
+}
+
+/** Há abertura deste caixa depois desta? (comparado no banco, com a precisão dele) */
+async function temAberturaPosterior(trx: Trx, sessaoId: string) {
+  const r = await trx
+    .selectFrom('caixaSessoes as s')
+    .innerJoin('caixaSessoes as atual', 'atual.contaId', 's.contaId')
+    .select('s.id')
+    .where('atual.id', '=', sessaoId)
+    .where('s.id', '<>', sessaoId)
+    .whereRef('s.abertaEm', '>', 'atual.abertaEm')
+    .executeTakeFirst();
+  return !!r;
+}
+
 async function movGaveta(
   trx: Trx,
   sessao: { id: string; contaId: string },
@@ -349,7 +375,7 @@ async function movGaveta(
   await trx
     .insertInto('transferencias')
     .values({
-      data: sql<string>`(now() at time zone 'America/Sao_Paulo')::date`,
+      data: await diaDoCaixa(trx, sessao.id),
       contaOrigemId: tipo === 'suprimento' ? contaId : sessao.contaId,
       contaDestinoId: tipo === 'suprimento' ? sessao.contaId : contaId,
       valor,
@@ -432,6 +458,16 @@ export async function linhasConferencia(trx: Trx, sessaoId: string): Promise<Lin
   return linhas;
 }
 
+/**
+ * Valor que precisa ficar na gaveta ao fechar de novo um caixa reaberto que já tem aberturas depois dele
+ * (o que ficou no fechamento original); null = livre.
+ */
+export async function deixadoTravado(trx: Trx, sessaoId: string) {
+  if (!(await temAberturaPosterior(trx, sessaoId))) return null;
+  const { ajustes } = await trx.selectFrom('caixaSessoes').select('ajustes').where('id', '=', sessaoId).executeTakeFirstOrThrow();
+  return typeof ajustes.deixadoAnterior === 'number' ? ajustes.deixadoAnterior : null;
+}
+
 /** Categoria da operação automática (quebra/sobra de caixa), configurável nas categorias padrão */
 async function categoriaDaOperacao(trx: Trx, operacao: 'quebra-caixa' | 'sobra-caixa') {
   const c = await trx.selectFrom('categoriasPadrao').select('categoriaId').where('operacao', '=', operacao).executeTakeFirst();
@@ -457,12 +493,20 @@ export async function fecharCaixa(trx: Trx, sessaoId: string, d: z.infer<typeof 
     return { ...l, conferido, diferenca: r2(conferido - l.sistema) };
   });
   const dinheiro = conferencia.find((l) => l.dinheiro)!;
-  const deixar = r2(d.deixar ?? dinheiro.conferido);
+  // Caixa reaberto com aberturas depois dele: o que fica na gaveta não muda (a abertura seguinte partiu dele)
+  const travado = await deixadoTravado(trx, sessaoId);
+  if (travado !== null && dinheiro.conferido + 0.001 < travado)
+    throw requisicaoInvalida(
+      `Este caixa já tem aberturas depois dele, que começaram com R$ ${travado.toFixed(2).replace('.', ',')} na gaveta. O dinheiro conferido precisa cobrir esse valor.`,
+      { deixar: 'Valor travado' },
+    );
+  const deixar = travado ?? r2(d.deixar ?? dinheiro.conferido);
   if (deixar > dinheiro.conferido + 0.001)
     throw requisicaoInvalida(`O valor deixado na gaveta não pode passar do dinheiro conferido (R$ ${dinheiro.conferido.toFixed(2).replace('.', ',')})`, { deixar: 'Maior que o dinheiro conferido' });
 
   const caixa = await trx.selectFrom('contasFinanceiras').select('nome').where('id', '=', sessao.contaId).executeTakeFirstOrThrow();
-  const hoje = (await sql<{ d: string }>`select ${hojeBr} as d`.execute(trx)).rows[0].d;
+  // Quebra/sobra com a data do caixa (num caixa reaberto de outro dia, a data daquele dia)
+  const hoje = await diaDoCaixa(trx, sessaoId);
   const lancamentos: string[] = [];
   for (const l of conferencia) {
     if (Math.abs(l.diferenca) < 0.005) continue;
@@ -520,12 +564,13 @@ export async function reabrirCaixa(trx: Trx, sessaoId: string, u: UsuarioCaixa) 
   const aberta = await trx.selectFrom('caixaSessoes').select('id').where('contaId', '=', s.contaId).where('fechadaEm', 'is', null).executeTakeFirst();
   if (aberta) throw conflito('Este caixa está aberto. Feche-o antes de reabrir outra abertura.');
   // Desfaz o que o fechamento gerou: lançamentos de quebra/sobra e a retirada para o Cofre (a transferência sai junto)
-  const { ajustes } = await trx.selectFrom('caixaSessoes').select('ajustes').where('id', '=', sessaoId).executeTakeFirstOrThrow();
+  const { ajustes, deixado, conferido } = await trx.selectFrom('caixaSessoes').select(['ajustes', 'deixado', 'conferido']).where('id', '=', sessaoId).executeTakeFirstOrThrow();
   if (ajustes.lancamentos?.length) await excluirLancamentos(trx, ajustes.lancamentos);
   if (ajustes.movimentos?.length) await trx.deleteFrom('caixaMovimentos').where('id', 'in', ajustes.movimentos).execute();
   await trx
     .updateTable('caixaSessoes')
-    .set({ fechadaEm: null, fechadaPor: null, conferido: null, sistema: null, deixado: null, conferencia: '[]', ajustes: '{}' })
+    // Guarda o que tinha ficado na gaveta: se houver aberturas depois, o novo fechamento mantém esse valor
+    .set({ fechadaEm: null, fechadaPor: null, conferido: null, sistema: null, deixado: null, conferencia: '[]', ajustes: JSON.stringify({ deixadoAnterior: n(deixado ?? conferido) }) })
     .where('id', '=', sessaoId)
     .execute();
   return obterSessao(trx, sessaoId);
@@ -609,6 +654,8 @@ export async function receber(trx: Trx, sessaoId: string, d: z.infer<typeof zRec
 
   const ultimo = await trx.selectFrom('lancamentoParcelas').select((eb) => eb.fn.max('numero').as('n')).where('lancamentoId', '=', lancamentoId).executeTakeFirst();
   let numero = Number(ultimo?.n ?? 0);
+  // Recebido agora = no dia do caixa (num caixa reaberto de outro dia, a data daquele caixa)
+  const diaRecebimento = await diaDoCaixa(trx, sessaoId);
   for (const pg of d.pagamentos) {
     const forma = formas.find((f) => f.id === pg.forma)!;
     const grupo = grupoDoMeio(forma.meioNfe);
@@ -622,7 +669,7 @@ export async function receber(trx: Trx, sessaoId: string, d: z.infer<typeof zRec
         .executeTakeFirstOrThrow();
       if (!pg.aVista) continue;
       // Recebido agora (à vista ou forma que gera quitado): baixa com a data de hoje, mesmo com vencimento futuro
-      await trx.insertInto('parcelaBaixas').values({ parcelaId, data: sql<string>`(now() at time zone 'America/Sao_Paulo')::date`, valor: x.valor, contaId: contaId!, formaPagamentoId: forma.id }).execute();
+      await trx.insertInto('parcelaBaixas').values({ parcelaId, data: diaRecebimento, valor: x.valor, contaId: contaId!, formaPagamentoId: forma.id }).execute();
       await inserirMov(trx, {
         sessaoId,
         tipo: 'recebimento',
@@ -727,7 +774,7 @@ export async function estornar(trx: Trx, d: z.infer<typeof zEstornar>, u: Usuari
   const forma = parcela.formaPagamentoId ? await trx.selectFrom('formasPagamento').select(['id', 'meioNfe', 'contaFinanceiraId']).where('id', '=', parcela.formaPagamentoId).executeTakeFirst() : undefined;
   const grupo = forma ? grupoDoMeio(forma.meioNfe) : 'outros';
   const contaId = forma ? await contaDoPagamento(trx, forma, sessao.contaId) : sessao.contaId;
-  const hoje = (await sql<{ d: string }>`select ${hojeBr} as d`.execute(trx)).rows[0].d;
+  const hoje = await diaDoCaixa(trx, sessao.id);
   const descricao = `Devolução - ${receita.descricao} (pagamento ${d.numero})`;
   const despesa = await salvarLancamento(
     trx,

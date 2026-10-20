@@ -10,6 +10,7 @@ import {
   recebimentosDe,
   fecharCaixa,
   linhasConferencia,
+  deixadoTravado,
   reabrirCaixa,
   listarSessoes,
   obterSessao,
@@ -71,11 +72,12 @@ caixaRotas.post('/sessoes/:id/sangria', async (req, res) => {
   res.json(await noTenant(req, (trx) => sangria(trx, id, d, usuario(req))));
 });
 
-// GET /api/caixa/sessoes/:id/conferencia → linhas da conferência do fechamento (forma e valor esperado)
+// GET /api/caixa/sessoes/:id/conferencia → { linhas (forma e valor esperado), deixadoTravado }
+// deixadoTravado: caixa reaberto que já tem aberturas depois dele = o que precisa ficar na gaveta (null = livre)
 caixaRotas.get('/sessoes/:id/conferencia', async (req, res) => {
   const id = sessaoDaUrl(req);
-  const linhas = await noTenant(req, (trx) => linhasConferencia(trx, id));
-  res.json(linhas.map(({ chave, nome, sistema, dinheiro }) => ({ chave, nome, sistema, dinheiro })));
+  const r = await noTenant(req, async (trx) => ({ linhas: await linhasConferencia(trx, id), deixadoTravado: await deixadoTravado(trx, id) }));
+  res.json({ linhas: r.linhas.map(({ chave, nome, sistema, dinheiro }) => ({ chave, nome, sistema, dinheiro })), deixadoTravado: r.deixadoTravado });
 });
 
 caixaRotas.post('/sessoes/:id/fechar', async (req, res) => {

@@ -1237,7 +1237,7 @@ try {
 
     // Fechamento com conferência por forma: dinheiro confere; Pix com R$ 1 a menos (quebra); deixa R$ 20 e o resto vai para o Cofre
     type LinhaConf = { chave: string; nome: string; sistema: number; dinheiro: boolean };
-    const linhasConf = (await chamar('GET', `/caixa/sessoes/${sessaoId}/conferencia`, tokOp)).corpo as LinhaConf[];
+    const linhasConf = ((await chamar('GET', `/caixa/sessoes/${sessaoId}/conferencia`, tokOp)).corpo as { linhas: LinhaConf[] }).linhas;
     const linDinheiro = linhasConf.find((l) => l.dinheiro)!;
     const linPix = linhasConf.find((l) => l.nome === 'Pix')!;
     assert.equal(linDinheiro.sistema, 70, 'dinheiro esperado na gaveta');
@@ -1284,11 +1284,22 @@ try {
     assert.equal((await caixas(tokB)).length, 1, 'a empresa B tem o próprio caixa (a gaveta já nasce como caixa)');
     assert.equal((await chamar('DELETE', `/contas-financeiras/${gavetaId}`, tokA)).status, 400);
     await chamar('POST', `/caixa/sessoes/${novaSessao}/fechar`, tokA, { conferido: 45 });
+    const sAntiga = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as { abertaEm: string };
+    const diaAntigo = new Date(sAntiga.abertaEm).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
     // Com o caixa fechado, qualquer abertura pode ser reaberta (inclusive a mais antiga); depois fecha de novo
     const antiga = await chamar('POST', `/caixa/sessoes/${sessaoId}/reabrir`, tokA);
     assert.equal(antiga.status, 200, `reabre a abertura mais antiga: ${JSON.stringify(antiga.corpo)}`);
     assert.equal((await chamar('POST', `/caixa/sessoes/${novaSessao}/reabrir`, tokA)).status, 409, 'com o caixa aberto, não reabre outra');
-    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/fechar`, tokA, { conferido: 65 })).status, 200);
+    // Caixa antigo reaberto (já tem abertura depois): o que fica na gaveta continua o do fechamento original (R$ 65)
+    const confAntiga = (await chamar('GET', `/caixa/sessoes/${sessaoId}/conferencia`, tokA)).corpo as { deixadoTravado: number | null };
+    assert.equal(confAntiga.deixadoTravado, 65, 'deixar na gaveta travado no valor original');
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/fechar`, tokA, { conferido: 60 })).status, 400, 'dinheiro conferido não cobre o que ficou na gaveta');
+    const refechada = await chamar('POST', `/caixa/sessoes/${sessaoId}/fechar`, tokA, { conferido: 65, deixar: 10 });
+    assert.equal(refechada.status, 200, JSON.stringify(refechada.corpo));
+    assert.equal((refechada.corpo as Sessao & { deixado: number }).deixado, 65, 'mantém o valor que a abertura seguinte usou');
+    // A quebra do novo fechamento sai com a data daquele caixa (não a de hoje)
+    const quebraAntiga = ((await chamar('GET', '/lancamentos', tokA)).corpo as { descricao: string; competencia: string }[]).filter((x) => x.descricao.startsWith('Quebra de caixa'));
+    assert.ok(quebraAntiga.length > 0 && quebraAntiga.every((q) => q.competencia === diaAntigo), `quebra com a data do caixa: ${JSON.stringify(quebraAntiga)}`);
     await chamar('DELETE', `/usuarios/${criado.corpo.usuario.id}`, tokA);
   });
 

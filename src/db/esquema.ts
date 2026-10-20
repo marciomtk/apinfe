@@ -456,7 +456,7 @@ export interface CaixaSessoesTabela extends ColunasTenant {
   /** Conferência por forma no fechamento */
   conferencia: ColumnType<LinhaConferencia[], string | undefined, string>;
   /** Lançamentos (quebra/sobra) e movimentos (retirada) gerados no fechamento */
-  ajustes: ColumnType<{ lancamentos?: string[]; movimentos?: string[] }, string | undefined, string>;
+  ajustes: ColumnType<{ lancamentos?: string[]; movimentos?: string[]; deixadoAnterior?: number }, string | undefined, string>;
 }
 
 export interface LinhaConferencia {

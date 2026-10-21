@@ -268,6 +268,42 @@ export interface IntegracaoIaTabela {
   atualizadoPor: string | null;
 }
 
+/** Renovação Beija-Flor: credenciais do painel de revenda e agendamento (um registro só, id = 1) */
+export interface AutomacaoBeijaflorTabela {
+  id: Generated<number>;
+  usuario: string;
+  /** Ver core/cifra.ts */
+  senhaCifrada: string;
+  agendamentoAtivo: Generated<boolean>;
+  agendamentoDia: Generated<number>;
+  /** HH:MM, horário de Brasília */
+  agendamentoHora: Generated<string>;
+  /** aaaa-mm da última execução agendada */
+  agendamentoUltimoMes: string | null;
+  atualizadoEm: Generated<Date>;
+  atualizadoPor: string | null;
+}
+
+export type LogAutomacao = { hora: string; tipo: 'info' | 'sucesso' | 'aviso' | 'erro'; msg: string };
+
+export interface AutomacaoBeijaflorExecucoesTabela {
+  id: Generated<string>;
+  origem: 'manual' | 'agendada';
+  usuarioId: string | null;
+  usuarioNome: Generated<string>;
+  situacao: Generated<'executando' | 'concluida' | 'interrompida' | 'erro'>;
+  novaData: Generated<string>;
+  total: Generated<number>;
+  atualizados: Generated<number>;
+  pulados: Generated<number>;
+  erros: Generated<number>;
+  mensagem: Generated<string>;
+  /** jsonb: grave com JSON.stringify */
+  logs: ColumnType<LogAutomacao[], string | undefined, string>;
+  iniciadaEm: Generated<Date>;
+  finalizadaEm: Date | null;
+}
+
 export interface IntegracaoCoraTabela {
   id: Generated<number>;
   ambiente: 'stage' | 'producao';
@@ -667,6 +703,8 @@ export interface Banco {
   planosRecursos: PlanosRecursosTabela;
   integracaoCora: IntegracaoCoraTabela;
   integracaoIa: IntegracaoIaTabela;
+  automacaoBeijaflor: AutomacaoBeijaflorTabela;
+  automacaoBeijaflorExecucoes: AutomacaoBeijaflorExecucoesTabela;
   cobrancas: CobrancasTabela;
   cnaes: CnaesTabela;
   empresasMarca: EmpresasMarcaTabela;

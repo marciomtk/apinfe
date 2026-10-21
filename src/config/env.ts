@@ -54,6 +54,8 @@ const esquema = z.object({
   CCLASSTRIB_URL: z.string().default(''),
   /** Só para testes: base das tabelas externas do SPED (vazio = https://www.sped.fazenda.gov.br/spedtabelas) */
   SPED_URL: z.string().default(''),
+  /** Só para testes: troca o endereço do painel de revenda do Beija-Flor (vazio = https://revenda.beijaflorerp.com.br) */
+  BEIJAFLOR_URL: z.string().default(''),
   /** Só para testes: troca o endereço da lista de municípios (vazio = API de localidades do IBGE) */
   MUNICIPIOS_URL: z.string().default(''),
 });

@@ -3,9 +3,11 @@ import { env } from './config/env.js';
 import { criarApp } from './app.js';
 import { verificarIsolamento } from './db/contexto.js';
 import { aquecerPool } from './db/conexao.js';
+import { iniciarAgendador as agendarBeijaflor } from './modulos/plataforma/beijaflor/servico.js';
 
 await verificarIsolamento();
 await aquecerPool();
+await agendarBeijaflor();
 
 // O módulo fiscal depende do certificado do .env; sem ele a API sobe só com o núcleo
 let rotasFiscais;

@@ -31,6 +31,7 @@ import { caixaRotas } from './modulos/erp/caixa/rotas.js';
 import { ordensServicoRotas } from './modulos/erp/ordensServico/rotas.js';
 import { notificacoesRotas } from './modulos/erp/notificacoes.js';
 import { tabelasFiscaisRotas } from './modulos/plataforma/tabelasFiscais/rotas.js';
+import { beijaflorRotas } from './modulos/plataforma/beijaflor/rotas.js';
 
 /**
  * Monta a API. Novos módulos:
@@ -62,6 +63,7 @@ export function criarApp(opcoes: { rotasFiscais?: Router } = {}) {
   plataforma.use('/logs', logsRotas);
   plataforma.use('/versoes', versoesRotas);
   plataforma.use('/tabelas-fiscais', tabelasFiscaisRotas);
+  plataforma.use('/beijaflor', beijaflorRotas);
   plataforma.use('/', catalogoRotas);
   plataforma.use(() => {
     throw naoEncontrado('Rota não encontrada');

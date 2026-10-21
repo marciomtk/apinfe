@@ -1392,6 +1392,68 @@ try {
     assert.equal(((await chamar('GET', '/ordens-servico', tokA)).corpo as Os[]).some((x) => x.id === o1.id), false);
   });
 
+  await passo('ERP: comissão por usuário nos itens da OS (serviços × produtos, desconto rateado, relatório)', async () => {
+    type U = { id: string; nome: string; usuario: string; email: string; perfilAcessoId: string; notificacoes: boolean; ativo: boolean; comissaoProdutos: number; comissaoServicos: number };
+    type Item = { id: string; comissao?: { percentual: number; valor: number } };
+    const usuarios = async () => (await chamar('GET', '/usuarios', tokA)).corpo as U[];
+    // Mecânico: usuário comum, responsável pelos itens da OS
+    const perfilComum = (await chamar('POST', '/usuarios/perfis', tokA, { nome: 'Mecânico', permissoes: ['vendas.vendas'] })).corpo;
+    const mec = await chamar('POST', '/usuarios', tokA, { nome: 'Mecânico', usuario: 'mec.a', email: 'mec@a.com', perfilAcessoId: perfilComum.id, comissaoServicos: 7.5 });
+    assert.equal(mec.status, 201, JSON.stringify(mec.corpo));
+    const tokMec = (await chamar('POST', '/auth/login', undefined, { usuario: 'mec.a', senha: senhaDoUltimoEmail() })).corpo.token;
+    const op = (await usuarios()).find((u) => u.usuario === 'mec.a')!;
+    assert.deepEqual([op.comissaoServicos, op.comissaoProdutos], [7.5, 0], 'comissão já no cadastro');
+    const comissao = (u: U, servicos: number, produtos: number) =>
+      chamar('PUT', `/usuarios/${u.id}`, tokA, { nome: u.nome, usuario: u.usuario, email: u.email, perfilAcessoId: u.perfilAcessoId, notificacoes: u.notificacoes, ativo: u.ativo, comissaoServicos: servicos, comissaoProdutos: produtos });
+    const r = await comissao(op, 10, 5);
+    assert.equal(r.status, 200, JSON.stringify(r.corpo));
+    assert.deepEqual([r.corpo.comissaoServicos, r.corpo.comissaoProdutos], [10, 5]);
+    assert.equal((await comissao(op, 101, 5)).status, 400, 'percentual acima de 100');
+    assert.ok(((await chamar('GET', '/ordens-servico/responsaveis', tokA)).corpo as { id: string }[]).some((u) => u.id === op.id), 'responsáveis = usuários');
+
+    // Bruto 250 (serviço 2 × 100 + produto 50), desconto R$ 25 → cada item vale 90% na base da comissão
+    const os = {
+      id: randomUUID(),
+      numero: 0,
+      situacao: 'aberta',
+      clienteId: pessoaA,
+      clienteNome: 'Cliente A',
+      dataInicio: '2026-10-21',
+      dataConclusao: '',
+      servicos: [{ id: 's1', descricao: 'Motor', quantidade: 2, valorUnitario: 100, responsavelId: op.id, responsavel: op.nome, comissao: { percentual: 99, valor: 999 } }],
+      produtos: [{ id: 'p1', produtoId: 'prod-1', descricao: '', quantidade: 1, valorUnitario: 50, responsavelId: op.id, responsavel: op.nome }],
+      desconto: 25,
+      descontoTipo: 'valor',
+    };
+    const aberta = (await chamar('PUT', `/ordens-servico/${os.id}`, tokA, os)).corpo as { servicos: Item[] };
+    assert.equal(aberta.servicos[0].comissao, undefined, 'OS em aberto não tem comissão (a enviada pelo front é ignorada)');
+    const concluida = (await chamar('PUT', `/ordens-servico/${os.id}`, tokA, { ...aberta, situacao: 'concluida', dataConclusao: '2026-10-21' })).corpo as { servicos: Item[]; produtos: Item[] };
+    assert.deepEqual(concluida.servicos[0].comissao, { percentual: 10, valor: 18 }, 'serviço: 10% de 180');
+    assert.deepEqual(concluida.produtos[0].comissao, { percentual: 5, valor: 2.25 }, 'produto: 5% de 45');
+
+    // Mudar o % depois não altera a OS já concluída (nem ao salvá-la de novo)
+    await comissao(op, 20, 20);
+    const resalva = (await chamar('PUT', `/ordens-servico/${os.id}`, tokA, concluida)).corpo as { servicos: Item[] };
+    assert.deepEqual(resalva.servicos[0].comissao, { percentual: 10, valor: 18 }, 'mantém o % gravado');
+
+    const rel = await chamar('GET', '/ordens-servico/comissoes?de=2026-10-01&ate=2026-10-31', tokA);
+    assert.equal(rel.status, 200, JSON.stringify(rel.corpo));
+    const doOp = (rel.corpo as { usuarioId: string; baseServicos: number; comissaoServicos: number; baseProdutos: number; comissaoProdutos: number; itens: unknown[] }[]).find((u) => u.usuarioId === op.id)!;
+    assert.deepEqual([doOp.baseServicos, doOp.comissaoServicos, doOp.baseProdutos, doOp.comissaoProdutos, doOp.itens.length], [180, 18, 45, 2.25, 2]);
+    assert.equal(((await chamar('GET', '/ordens-servico/comissoes?de=2026-11-01&ate=2026-11-30', tokA)).corpo as unknown[]).length, 0, 'fora do período');
+    assert.equal((await chamar('GET', '/ordens-servico/comissoes?de=2026-10-31&ate=2026-10-01', tokA)).status, 400, 'período invertido');
+    assert.equal((await chamar('GET', '/ordens-servico/comissoes?de=2026-10-01&ate=2026-10-31', tokB)).corpo.length, 0, 'outra empresa não vê');
+
+    // Só administrador vê o relatório
+    assert.equal((await chamar('GET', '/ordens-servico/comissoes?de=2026-10-01&ate=2026-10-31', tokMec)).status, 403);
+    assert.equal((await chamar('GET', '/ordens-servico/responsaveis', tokMec)).status, 200, 'qualquer usuário lista os responsáveis');
+
+    // Reaberta: perde a comissão e sai do relatório
+    const reaberta = (await chamar('PUT', `/ordens-servico/${os.id}`, tokA, { ...resalva, situacao: 'andamento' })).corpo as { servicos: Item[] };
+    assert.equal(reaberta.servicos[0].comissao, undefined);
+    assert.equal(((await chamar('GET', '/ordens-servico/comissoes?de=2026-10-01&ate=2026-10-31', tokA)).corpo as unknown[]).length, 0);
+  });
+
   await passo('ERP: anexos no bucket privado do R2 (envio, link assinado, exclusão junto com o lançamento)', async () => {
     const { createServer: criarHttp } = await import('node:http');
     const objetos = new Map<string, Buffer>();

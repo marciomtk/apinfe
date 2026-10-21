@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { noTenant, validar, zUuid } from '../../../core/http.js';
+import { exigirAdministrador } from '../../../core/auth/middleware.js';
 import { excluirOrdem, importarOrdens, listarOrdens, salvarOrdem, zImportar, zOrdemServico } from './servico.js';
+import { listarResponsaveis, relatorioComissoes, zFiltroComissoes } from './comissoes.js';
 
 /** /api/ordens-servico — ordens de serviço da empresa */
 export const ordensServicoRotas = Router();
@@ -8,6 +10,17 @@ export const ordensServicoRotas = Router();
 // GET /api/ordens-servico → todas as OS (mais recentes primeiro)
 ordensServicoRotas.get('/', async (req, res) => {
   res.json(await noTenant(req, listarOrdens));
+});
+
+// GET /api/ordens-servico/responsaveis → usuários ativos que podem ser responsáveis pelos itens
+ordensServicoRotas.get('/responsaveis', async (req, res) => {
+  res.json(await noTenant(req, listarResponsaveis));
+});
+
+// GET /api/ordens-servico/comissoes?de=&ate=&usuarioId= → comissões das OS concluídas no período (só administrador)
+ordensServicoRotas.get('/comissoes', exigirAdministrador, async (req, res) => {
+  const f = validar(zFiltroComissoes, req.query);
+  res.json(await noTenant(req, (trx) => relatorioComissoes(trx, f)));
 });
 
 // PUT /api/ordens-servico/:id → cria (a API gera o número) ou altera a OS

@@ -165,6 +165,10 @@ export interface UsuariosTabela extends ColunasTenant {
   resetSenhaTokenHash: Generated<string | null>;
   resetSenhaExpiraEm: Generated<Date | null>;
   ativo: Generated<boolean>;
+  /** % de comissão sobre os produtos vendidos (itens de produto da OS) */
+  comissaoProdutos: ColumnType<string, number | string | undefined, number | string>;
+  /** % de comissão sobre os serviços executados (itens de serviço da OS) */
+  comissaoServicos: ColumnType<string, number | string | undefined, number | string>;
 }
 
 export interface ContatoPessoa {

@@ -79,12 +79,22 @@ export async function excluirPerfil(trx: Trx, id: string) {
 
 /* =========================== Usuários =========================== */
 
+const zPercentual = z.coerce
+  .number({ error: 'Percentual inválido' })
+  .min(0, 'Use de 0 a 100%')
+  .max(100, 'Use de 0 a 100%')
+  .transform((v) => Math.round(v * 100) / 100)
+  .default(0);
+
 export const zNovoUsuario = z.object({
   nome: zObrigatorio(120),
   usuario: zUsuarioLogin,
   email: zEmail,
   perfilAcessoId: zUuid,
   notificacoes: z.boolean().default(true),
+  /** % de comissão sobre produtos vendidos e sobre serviços executados (itens da OS) */
+  comissaoProdutos: zPercentual,
+  comissaoServicos: zPercentual,
 });
 
 export const zAlterarUsuario = zNovoUsuario.extend({ ativo: z.boolean().default(true) });
@@ -94,10 +104,10 @@ export async function listarUsuarios(trx: Trx, meuId: string) {
   const lista = await trx
     .selectFrom('usuarios as u')
     .leftJoin('perfisAcesso as p', 'p.id', 'u.perfilAcessoId')
-    .select(['u.id', 'u.codigo', 'u.nome', 'u.usuario', 'u.email', 'u.ativo', 'u.notificacoes', 'u.perfilAcessoId', 'p.nome as perfilNome', 'p.administrador', 'u.criadoEm'])
+    .select(['u.id', 'u.codigo', 'u.nome', 'u.usuario', 'u.email', 'u.ativo', 'u.notificacoes', 'u.perfilAcessoId', 'p.nome as perfilNome', 'p.administrador', 'u.criadoEm', 'u.comissaoProdutos', 'u.comissaoServicos'])
     .orderBy('u.nome')
     .execute();
-  return lista.map((u) => ({ ...u, codigo: Number(u.codigo), administrador: !!u.administrador, perfilNome: u.perfilNome ?? '', voce: u.id === meuId }));
+  return lista.map((u) => ({ ...u, codigo: Number(u.codigo), administrador: !!u.administrador, perfilNome: u.perfilNome ?? '', voce: u.id === meuId, comissaoProdutos: Number(u.comissaoProdutos), comissaoServicos: Number(u.comissaoServicos) }));
 }
 
 /** Limite de usuários ativos do plano do contrato vigente (0 = ilimitado) */
@@ -148,6 +158,8 @@ export async function criarUsuario(trx: Trx, meuId: string, d: z.infer<typeof zN
       perfilAcessoId: p.id,
       perfil: p.administrador ? 'administrador' : 'usuario',
       notificacoes: d.notificacoes,
+      comissaoProdutos: d.comissaoProdutos,
+      comissaoServicos: d.comissaoServicos,
       senhaHash: await gerarHashSenha(senhaInicial),
     })
     .returning('id')
@@ -171,6 +183,8 @@ export async function alterarUsuario(trx: Trx, id: string, meuId: string, d: z.i
       perfilAcessoId: p.id,
       perfil: p.administrador ? 'administrador' : 'usuario',
       notificacoes: d.notificacoes,
+      comissaoProdutos: d.comissaoProdutos,
+      comissaoServicos: d.comissaoServicos,
       ativo: d.ativo,
     })
     .where('id', '=', id)

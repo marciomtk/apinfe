@@ -4,6 +4,7 @@ import type { Trx } from '../../../db/contexto.js';
 import { proximoNumero } from '../../../db/contexto.js';
 import { conflito, naoEncontrado } from '../../../core/erros.js';
 import { zUuid } from '../../../core/http.js';
+import { aplicarComissoes } from './comissoes.js';
 
 /*
  * Ordens de serviço. A API guarda a OS inteira: as colunas com regra ou busca (número, situação, cliente,
@@ -65,8 +66,9 @@ function separar(d: OsEntrada) {
 
 /** Cria (com o próximo número da empresa) ou altera a OS (o número não muda) */
 export async function salvarOrdem(trx: Trx, id: string, d: OsEntrada) {
-  const atual = await trx.selectFrom('ordensServico').select('id').where('id', '=', id).executeTakeFirst();
-  const campos = separar(d);
+  const atual = await trx.selectFrom('ordensServico').select(['id', 'dados']).where('id', '=', id).executeTakeFirst();
+  // Comissão dos itens calculada aqui (o que o front mandar nesse campo é ignorado)
+  const campos = separar(await aplicarComissoes(trx, d, d.situacao === 'concluida', atual?.dados));
   if (atual) {
     await trx.updateTable('ordensServico').set(campos).where('id', '=', id).execute();
   } else {

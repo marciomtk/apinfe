@@ -86,7 +86,20 @@ const zPercentual = z.coerce
   .transform((v) => Math.round(v * 100) / 100)
   .default(0);
 
-export const zNovoUsuario = z.object({
+const zValorMeta = z.coerce
+  .number({ error: 'Valor inválido' })
+  .min(0, 'Valor inválido')
+  .max(9_999_999_999, 'Valor muito alto')
+  .transform((v) => Math.round(v * 100) / 100)
+  .default(0);
+
+/** Meta ativa precisa de valor maior que zero */
+const conferirMetas = (d: { metaServicosAtiva: boolean; metaServicosValor: number; metaProdutosAtiva: boolean; metaProdutosValor: number }, ctx: z.RefinementCtx) => {
+  if (d.metaServicosAtiva && d.metaServicosValor <= 0) ctx.addIssue({ code: 'custom', path: ['metaServicosValor'], message: 'Informe o valor da meta' });
+  if (d.metaProdutosAtiva && d.metaProdutosValor <= 0) ctx.addIssue({ code: 'custom', path: ['metaProdutosValor'], message: 'Informe o valor da meta' });
+};
+
+const zBaseUsuario = z.object({
   nome: zObrigatorio(120),
   usuario: zUsuarioLogin,
   email: zEmail,
@@ -95,19 +108,45 @@ export const zNovoUsuario = z.object({
   /** % de comissão sobre produtos vendidos e sobre serviços executados (itens da OS) */
   comissaoProdutos: zPercentual,
   comissaoServicos: zPercentual,
+  /** Meta mensal: atingido o valor no mês, a comissão daquele tipo passa a ser o % da meta */
+  metaServicosAtiva: z.boolean().default(false),
+  metaServicosValor: zValorMeta,
+  metaServicosComissao: zPercentual,
+  metaProdutosAtiva: z.boolean().default(false),
+  metaProdutosValor: zValorMeta,
+  metaProdutosComissao: zPercentual,
 });
 
-export const zAlterarUsuario = zNovoUsuario.extend({ ativo: z.boolean().default(true) });
+export const zNovoUsuario = zBaseUsuario.superRefine(conferirMetas);
+export const zAlterarUsuario = zBaseUsuario.extend({ ativo: z.boolean().default(true) }).superRefine(conferirMetas);
+
+/** Colunas de comissão e meta, como gravadas a partir do formulário */
+const camposComissao = (d: z.infer<typeof zBaseUsuario>) => ({
+  comissaoProdutos: d.comissaoProdutos,
+  comissaoServicos: d.comissaoServicos,
+  metaServicosAtiva: d.metaServicosAtiva,
+  metaServicosValor: d.metaServicosValor,
+  metaServicosComissao: d.metaServicosComissao,
+  metaProdutosAtiva: d.metaProdutosAtiva,
+  metaProdutosValor: d.metaProdutosValor,
+  metaProdutosComissao: d.metaProdutosComissao,
+});
 
 export async function listarUsuarios(trx: Trx, meuId: string) {
   await garantirPerfisPadrao(trx);
   const lista = await trx
     .selectFrom('usuarios as u')
     .leftJoin('perfisAcesso as p', 'p.id', 'u.perfilAcessoId')
-    .select(['u.id', 'u.codigo', 'u.nome', 'u.usuario', 'u.email', 'u.ativo', 'u.notificacoes', 'u.perfilAcessoId', 'p.nome as perfilNome', 'p.administrador', 'u.criadoEm', 'u.comissaoProdutos', 'u.comissaoServicos'])
+    .select(['u.id', 'u.codigo', 'u.nome', 'u.usuario', 'u.email', 'u.ativo', 'u.notificacoes', 'u.perfilAcessoId', 'p.nome as perfilNome', 'p.administrador', 'u.criadoEm', 'u.comissaoProdutos', 'u.comissaoServicos', 'u.metaServicosAtiva', 'u.metaServicosValor', 'u.metaServicosComissao', 'u.metaProdutosAtiva', 'u.metaProdutosValor', 'u.metaProdutosComissao'])
     .orderBy('u.nome')
     .execute();
-  return lista.map((u) => ({ ...u, codigo: Number(u.codigo), administrador: !!u.administrador, perfilNome: u.perfilNome ?? '', voce: u.id === meuId, comissaoProdutos: Number(u.comissaoProdutos), comissaoServicos: Number(u.comissaoServicos) }));
+  return lista.map((u) => ({ ...u, codigo: Number(u.codigo), administrador: !!u.administrador, perfilNome: u.perfilNome ?? '', voce: u.id === meuId, comissaoProdutos: Number(u.comissaoProdutos),
+    comissaoServicos: Number(u.comissaoServicos),
+    metaServicosValor: Number(u.metaServicosValor),
+    metaServicosComissao: Number(u.metaServicosComissao),
+    metaProdutosValor: Number(u.metaProdutosValor),
+    metaProdutosComissao: Number(u.metaProdutosComissao),
+  }));
 }
 
 /** Limite de usuários ativos do plano do contrato vigente (0 = ilimitado) */
@@ -158,8 +197,7 @@ export async function criarUsuario(trx: Trx, meuId: string, d: z.infer<typeof zN
       perfilAcessoId: p.id,
       perfil: p.administrador ? 'administrador' : 'usuario',
       notificacoes: d.notificacoes,
-      comissaoProdutos: d.comissaoProdutos,
-      comissaoServicos: d.comissaoServicos,
+      ...camposComissao(d),
       senhaHash: await gerarHashSenha(senhaInicial),
     })
     .returning('id')
@@ -183,8 +221,7 @@ export async function alterarUsuario(trx: Trx, id: string, meuId: string, d: z.i
       perfilAcessoId: p.id,
       perfil: p.administrador ? 'administrador' : 'usuario',
       notificacoes: d.notificacoes,
-      comissaoProdutos: d.comissaoProdutos,
-      comissaoServicos: d.comissaoServicos,
+      ...camposComissao(d),
       ativo: d.ativo,
     })
     .where('id', '=', id)

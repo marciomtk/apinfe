@@ -169,6 +169,13 @@ export interface UsuariosTabela extends ColunasTenant {
   comissaoProdutos: ColumnType<string, number | string | undefined, number | string>;
   /** % de comissão sobre os serviços executados (itens de serviço da OS) */
   comissaoServicos: ColumnType<string, number | string | undefined, number | string>;
+  /** Meta mensal: atingido o valor no mês, a comissão daquele tipo passa a ser o % da meta */
+  metaServicosAtiva: Generated<boolean>;
+  metaServicosValor: ColumnType<string, number | string | undefined, number | string>;
+  metaServicosComissao: ColumnType<string, number | string | undefined, number | string>;
+  metaProdutosAtiva: Generated<boolean>;
+  metaProdutosValor: ColumnType<string, number | string | undefined, number | string>;
+  metaProdutosComissao: ColumnType<string, number | string | undefined, number | string>;
 }
 
 export interface ContatoPessoa {

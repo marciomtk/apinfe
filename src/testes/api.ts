@@ -1403,9 +1403,12 @@ try {
     const tokMec = (await chamar('POST', '/auth/login', undefined, { usuario: 'mec.a', senha: senhaDoUltimoEmail() })).corpo.token;
     const op = (await usuarios()).find((u) => u.usuario === 'mec.a')!;
     assert.deepEqual([op.comissaoServicos, op.comissaoProdutos], [7.5, 0], 'comissão já no cadastro');
-    const comissao = (u: U, servicos: number, produtos: number) =>
-      chamar('PUT', `/usuarios/${u.id}`, tokA, { nome: u.nome, usuario: u.usuario, email: u.email, perfilAcessoId: u.perfilAcessoId, notificacoes: u.notificacoes, ativo: u.ativo, comissaoServicos: servicos, comissaoProdutos: produtos });
-    const r = await comissao(op, 10, 5);
+    const comissao = (u: U, servicos: number, produtos: number, metas: Record<string, unknown> = {}) =>
+      chamar('PUT', `/usuarios/${u.id}`, tokA, { nome: u.nome, usuario: u.usuario, email: u.email, perfilAcessoId: u.perfilAcessoId, notificacoes: u.notificacoes, ativo: u.ativo, comissaoServicos: servicos, comissaoProdutos: produtos, ...metas });
+    assert.equal((await comissao(op, 10, 5, { metaServicosAtiva: true, metaServicosValor: 0 })).status, 400, 'meta ativa sem valor');
+    // Meta de serviços R$ 150 → 12% (será atingida); de produtos R$ 1.000 → 8% (não será)
+    const metas = { metaServicosAtiva: true, metaServicosValor: 150, metaServicosComissao: 12, metaProdutosAtiva: true, metaProdutosValor: 1000, metaProdutosComissao: 8 };
+    const r = await comissao(op, 10, 5, metas);
     assert.equal(r.status, 200, JSON.stringify(r.corpo));
     assert.deepEqual([r.corpo.comissaoServicos, r.corpo.comissaoProdutos], [10, 5]);
     assert.equal((await comissao(op, 101, 5)).status, 400, 'percentual acima de 100');
@@ -1428,18 +1431,24 @@ try {
     const aberta = (await chamar('PUT', `/ordens-servico/${os.id}`, tokA, os)).corpo as { servicos: Item[] };
     assert.equal(aberta.servicos[0].comissao, undefined, 'OS em aberto não tem comissão (a enviada pelo front é ignorada)');
     const concluida = (await chamar('PUT', `/ordens-servico/${os.id}`, tokA, { ...aberta, situacao: 'concluida', dataConclusao: '2026-10-21' })).corpo as { servicos: Item[]; produtos: Item[] };
-    assert.deepEqual(concluida.servicos[0].comissao, { percentual: 10, valor: 18 }, 'serviço: 10% de 180');
-    assert.deepEqual(concluida.produtos[0].comissao, { percentual: 5, valor: 2.25 }, 'produto: 5% de 45');
+    assert.deepEqual(concluida.servicos[0].comissao, { percentual: 10, valor: 18, meta: { valor: 150, percentual: 12 } }, 'serviço: 10% de 180, com a meta gravada');
+    assert.deepEqual(concluida.produtos[0].comissao, { percentual: 5, valor: 2.25, meta: { valor: 1000, percentual: 8 } }, 'produto: 5% de 45');
 
     // Mudar o % depois não altera a OS já concluída (nem ao salvá-la de novo)
     await comissao(op, 20, 20);
     const resalva = (await chamar('PUT', `/ordens-servico/${os.id}`, tokA, concluida)).corpo as { servicos: Item[] };
-    assert.deepEqual(resalva.servicos[0].comissao, { percentual: 10, valor: 18 }, 'mantém o % gravado');
+    assert.deepEqual(resalva.servicos[0].comissao, { percentual: 10, valor: 18, meta: { valor: 150, percentual: 12 } }, 'mantém o % e a meta gravados');
 
     const rel = await chamar('GET', '/ordens-servico/comissoes?de=2026-10-01&ate=2026-10-31', tokA);
     assert.equal(rel.status, 200, JSON.stringify(rel.corpo));
-    const doOp = (rel.corpo as { usuarioId: string; baseServicos: number; comissaoServicos: number; baseProdutos: number; comissaoProdutos: number; itens: unknown[] }[]).find((u) => u.usuarioId === op.id)!;
-    assert.deepEqual([doOp.baseServicos, doOp.comissaoServicos, doOp.baseProdutos, doOp.comissaoProdutos, doOp.itens.length], [180, 18, 45, 2.25, 2]);
+    type Rel = { usuarioId: string; baseServicos: number; comissaoServicos: number; baseProdutos: number; comissaoProdutos: number; itens: { tipo: string; percentual: number; metaAtingida: boolean }[]; metas: { tipo: string; total: number; atingida: boolean }[] };
+    const doOp = (rel.corpo as Rel[]).find((u) => u.usuarioId === op.id)!;
+    assert.deepEqual([doOp.baseServicos, doOp.comissaoServicos, doOp.baseProdutos, doOp.comissaoProdutos, doOp.itens.length], [180, 21.6, 45, 2.25, 2], 'serviço atingiu a meta: 12% de 180');
+    assert.deepEqual(doOp.itens.map((i) => [i.tipo, i.percentual, i.metaAtingida]), [['servico', 12, true], ['produto', 5, false]]);
+    assert.deepEqual(doOp.metas.map((m) => [m.tipo, m.total, m.atingida]), [['servico', 180, true], ['produto', 45, false]]);
+    // Período com parte do mês: a meta continua medida pelo mês inteiro
+    const parcial = (await chamar('GET', '/ordens-servico/comissoes?de=2026-10-21&ate=2026-10-21', tokA)).corpo as Rel[];
+    assert.equal(parcial.find((u) => u.usuarioId === op.id)!.comissaoServicos, 21.6);
     assert.equal(((await chamar('GET', '/ordens-servico/comissoes?de=2026-11-01&ate=2026-11-30', tokA)).corpo as unknown[]).length, 0, 'fora do período');
     assert.equal((await chamar('GET', '/ordens-servico/comissoes?de=2026-10-31&ate=2026-10-01', tokA)).status, 400, 'período invertido');
     assert.equal((await chamar('GET', '/ordens-servico/comissoes?de=2026-10-01&ate=2026-10-31', tokB)).corpo.length, 0, 'outra empresa não vê');

@@ -823,6 +823,7 @@ try {
     assert.equal(fs1.length, 21);
     const dinheiro = fs1.find((f) => f.nome === 'Dinheiro')!;
     assert.equal((dinheiro as Forma & { geraQuitado: boolean }).geraQuitado, true, 'empresa nova: Dinheiro já gera quitado');
+    assert.ok(fs1.every((f) => (f as Forma & { geraQuitado: boolean }).geraQuitado), 'empresa nova: todas as formas já geram quitado');
     assert.equal((dinheiro as Forma & { maxParcelas: number }).maxParcelas, 1, 'Dinheiro só à vista');
     assert.equal(dinheiro.meioNfe, '01');
     assert.equal(dinheiro.contaEfetivaNome, 'Caixa Diário');

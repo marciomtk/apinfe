@@ -423,6 +423,8 @@ export async function excluirLancamentos(trx: Trx, ids: string[]) {
     .where('lancamentoId', 'in', ids)
     .where('sessaoId', 'in', (eb) => eb.selectFrom('caixaSessoes').select('id').where('fechadaEm', 'is', null))
     .execute();
+  // "Faturado a prazo" é só informativo: sai junto com a conta a receber, mesmo de caixa fechado
+  await trx.deleteFrom('caixaMovimentos').where('lancamentoId', 'in', ids).where('tipo', '=', 'a_prazo').execute();
   const r = await trx.deleteFrom('lancamentos').where('id', 'in', ids).executeTakeFirst();
   return Number(r.numDeletedRows);
 }

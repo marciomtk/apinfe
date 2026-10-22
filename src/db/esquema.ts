@@ -525,7 +525,7 @@ export interface TransferenciasTabela extends ColunasTenant {
   caixaMovimentoId: string | null;
 }
 
-export type TipoMovCaixa = 'abertura' | 'suprimento' | 'sangria' | 'venda' | 'recebimento' | 'devolucao';
+export type TipoMovCaixa = 'abertura' | 'suprimento' | 'sangria' | 'venda' | 'recebimento' | 'devolucao' | 'a_prazo';
 export type GrupoMovCaixa = 'dinheiro' | 'credito' | 'debito' | 'pix' | 'outros';
 
 export interface CaixaMovimentosTabela extends ColunasTenant {

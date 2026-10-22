@@ -1069,8 +1069,8 @@ try {
       aberta: boolean;
       conferido: number | null;
       sistema: number;
-      resumo: { gaveta: number; suprimentos: number; sangrias: number; porGrupo: Record<string, number>; total: number };
-      movimentos: { tipo: string; valor: number }[];
+      resumo: { gaveta: number; suprimentos: number; sangrias: number; porGrupo: Record<string, number>; total: number; totalAPrazo: number; totalFaturado: number };
+      movimentos: { tipo: string; valor: number; vencimento: string | null }[];
     };
     const caixas = async (tok = tokA) => (await chamar('GET', '/caixa', tok)).corpo as Caixa[];
     const iniciais = await caixas();
@@ -1164,6 +1164,17 @@ try {
     assert.equal(s.resumo.gaveta, 150);
     assert.equal(s.resumo.porGrupo.pix, 30);
     assert.equal(s.movimentos.filter((m) => m.tipo === 'recebimento').length, 2, 'parcelado não entra no caixa');
+    // ...mas fica registrado como faturado a prazo, fora do saldo
+    assert.deepEqual(
+      s.movimentos.filter((m) => m.tipo === 'a_prazo').map((m) => [m.valor, String(m.vencimento).slice(0, 10)]),
+      [
+        [100, '2026-11-18'],
+        [100, '2026-12-18'],
+      ],
+    );
+    assert.equal(s.resumo.totalAPrazo, 200);
+    assert.equal(s.resumo.totalFaturado, 280, 'faturado = 50 dinheiro + 30 Pix + 200 a prazo');
+    assert.equal(s.resumo.total, 180, 'a prazo não entra no total do caixa');
 
     // OS de R$ 100 com entradas: R$ 20 em dinheiro, depois R$ 30 no Pix; no faturamento, R$ 50 no boleto
     const e1 = await receber('Ordem de serviço 5', [pg('01', 20)]);
@@ -1194,6 +1205,8 @@ try {
     lanc5 = await lancamento(l5);
     assert.equal(lanc5.valor, 50);
     assert.equal(lanc5.parcelas.length, 2);
+    s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
+    assert.equal(s.resumo.totalAPrazo, 200, 'o boleto desfaturado sai do "a prazo" do caixa');
     // Estorno com o caixa do pagamento aberto: o Pix sai do caixa e da conta a receber
     const est = await chamar('POST', '/caixa/estornar', tokOp, { lancamentoId: l5, numero: 2 });
     assert.equal(est.status, 200, JSON.stringify(est.corpo));

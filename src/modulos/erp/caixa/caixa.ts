@@ -143,6 +143,10 @@ export function resumoDe(valorInicial: number, movs: MovResumo[]) {
   const sangrias = soma((m) => m.tipo === 'sangria');
   // Devolução de pagamento (estorno com o caixa do pagamento já fechado): sai deste caixa
   const devolucoes = Object.fromEntries(GRUPOS.map((g) => [g, soma((m) => m.tipo === 'devolucao' && m.grupo === g)])) as Record<GrupoMovCaixa, number>;
+  // Faturado a prazo: só informativo (não entra na gaveta, no total nem na conferência)
+  const totalAPrazo = soma((m) => m.tipo === 'a_prazo');
+  const totalVendas = r2(GRUPOS.reduce((t, g) => t + vendas[g], 0));
+  const totalRecebimentos = r2(GRUPOS.reduce((t, g) => t + recebimentos[g], 0));
   return {
     saldoInicial: valorInicial,
     suprimentos,
@@ -150,9 +154,12 @@ export function resumoDe(valorInicial: number, movs: MovResumo[]) {
     devolucoes,
     totalDevolucoes: r2(GRUPOS.reduce((t, g) => t + devolucoes[g], 0)),
     vendas,
-    totalVendas: r2(GRUPOS.reduce((t, g) => t + vendas[g], 0)),
+    totalVendas,
     recebimentos,
-    totalRecebimentos: r2(GRUPOS.reduce((t, g) => t + recebimentos[g], 0)),
+    totalRecebimentos,
+    totalAPrazo,
+    /** Tudo o que foi faturado na sessão: recebido agora + a prazo */
+    totalFaturado: r2(totalVendas + totalRecebimentos + totalAPrazo),
     porGrupo,
     gaveta: r2(valorInicial + suprimentos + porGrupo.dinheiro - sangrias - devolucoes.dinheiro),
     /** Total do caixa: saldo inicial + entradas (todas as formas) + suprimentos − sangrias − devoluções */
@@ -172,9 +179,13 @@ async function movimentosDe(trx: Trx, sessaoIds: string[]) {
     .leftJoin('usuarios as u', 'u.id', 'm.criadoPor')
     .leftJoin('formasPagamento as f', 'f.id', 'm.formaPagamentoId')
     .leftJoin('contasFinanceiras as c', 'c.id', 'm.contaId')
+    // Parcela do movimento (a prazo: o vencimento)
+    .leftJoin('lancamentoParcelas as p', (j) => j.onRef('p.lancamentoId', '=', 'm.lancamentoId').onRef('p.numero', '=', 'm.parcelaNumero'))
     .select([
       'm.id',
       'm.sessaoId',
+      'm.parcelaNumero',
+      'p.vencimento',
       'm.data',
       'm.tipo',
       'm.grupo',
@@ -213,6 +224,8 @@ const paraMovimento = (m: Awaited<ReturnType<typeof movimentosDe>>[number]) => (
   origem: m.origem,
   origemId: m.origemId,
   lancamentoId: m.lancamentoId,
+  parcelaNumero: m.parcelaNumero,
+  vencimento: m.vencimento ?? null,
   responsavel: m.responsavel ?? '',
 });
 
@@ -669,7 +682,11 @@ export async function receber(trx: Trx, sessaoId: string, d: z.infer<typeof zRec
         .values({ lancamentoId, numero, vencimento: x.vencimento, previsao: x.vencimento, valor: x.valor, formaPagamentoId: forma.id, contaId: null, descricao: null, anexos: '[]', perda: 0 })
         .returning('id')
         .executeTakeFirstOrThrow();
-      if (!pg.aVista) continue;
+      if (!pg.aVista) {
+        // A prazo: fica registrado no caixa que faturou (só informativo, fora do saldo)
+        await inserirMov(trx, { sessaoId, tipo: 'a_prazo', descricao: c.descricao, valor: x.valor, grupo, formaPagamentoId: forma.id, origem: d.origem, origemId: d.origemId, lancamentoId, parcelaNumero: numero });
+        continue;
+      }
       // Recebido agora (à vista ou forma que gera quitado): baixa com a data de hoje, mesmo com vencimento futuro
       await trx.insertInto('parcelaBaixas').values({ parcelaId, data: diaRecebimento, valor: x.valor, contaId: contaId!, formaPagamentoId: forma.id }).execute();
       await inserirMov(trx, {
@@ -815,12 +832,19 @@ export async function estornar(trx: Trx, d: z.infer<typeof zEstornar>, u: Usuari
  * valor pago). O que já foi recebido continua como entrada da OS. Sem nada pago, a conta a receber é excluída.
  */
 export async function desfaturar(trx: Trx, lancamentoId: string) {
-  const parcelas = await trx.selectFrom('lancamentoParcelas').select(['id', 'valor']).where('lancamentoId', '=', lancamentoId).execute();
+  const parcelas = await trx.selectFrom('lancamentoParcelas').select(['id', 'numero', 'valor']).where('lancamentoId', '=', lancamentoId).execute();
   if (!parcelas.length) throw naoEncontrado('Conta a receber da ordem de serviço não encontrada');
+  // O registro "faturado a prazo" no caixa acompanha a parcela: sai junto ou fica com o valor que foi pago
+  const aPrazo = trx.updateTable('caixaMovimentos').where('lancamentoId', '=', lancamentoId).where('tipo', '=', 'a_prazo');
   for (const p of parcelas) {
     const pago = r2((await trx.selectFrom('parcelaBaixas').select('valor').where('parcelaId', '=', p.id).execute()).reduce((t, b) => t + n(b.valor), 0));
-    if (pago <= 0) await trx.deleteFrom('lancamentoParcelas').where('id', '=', p.id).execute();
-    else if (pago < n(p.valor)) await trx.updateTable('lancamentoParcelas').set({ valor: pago }).where('id', '=', p.id).execute();
+    if (pago <= 0) {
+      await trx.deleteFrom('caixaMovimentos').where('lancamentoId', '=', lancamentoId).where('tipo', '=', 'a_prazo').where('parcelaNumero', '=', p.numero).execute();
+      await trx.deleteFrom('lancamentoParcelas').where('id', '=', p.id).execute();
+    } else if (pago < n(p.valor)) {
+      await aPrazo.set({ valor: pago }).where('parcelaNumero', '=', p.numero).execute();
+      await trx.updateTable('lancamentoParcelas').set({ valor: pago }).where('id', '=', p.id).execute();
+    }
   }
   return { lancamentoId: await recalcular(trx, lancamentoId) };
 }

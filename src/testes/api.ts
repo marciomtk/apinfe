@@ -1550,6 +1550,11 @@ try {
     assert.ok(email.anexos!.every((x) => x.nome.endsWith('.pdf') && x.conteudo.subarray(0, 4).toString() === '%PDF'), 'anexos em PDF');
     assert.match(email.anexos![0].nome, /^dre-gerencial_\d{4}-\d{2}-01_a_/);
 
+    // Prévia do formulário (resumo + próximo envio)
+    const previa = await chamar('POST', '/relatorios/agendamentos/previa', tokAna, { recorrencia: { unidade: 'mes', cada: 1, modo: 'dia', dia: 1 }, horario: '07:00' });
+    assert.equal(previa.corpo.resumo, 'Enviar todo mês no dia 1', JSON.stringify(previa.corpo));
+    assert.match(previa.corpo.proximoEnvio, /-01T10:00:00\.000Z$/);
+
     // Pausar tira o próximo envio; reativar calcula de novo
     const pausado = (await chamar('POST', `/relatorios/agendamentos/${a1.id}/ativo`, tokA, { ativo: false })).corpo as Ag;
     assert.equal(pausado.proximoEnvio, null);

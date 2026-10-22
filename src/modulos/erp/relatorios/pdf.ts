@@ -26,6 +26,9 @@ export const RELATORIOS_AGENDAVEIS: RelatorioAgendavel[] = [
 ];
 export const relatorioAgendavel = (chave: string) => RELATORIOS_AGENDAVEIS.find((r) => r.chave === chave);
 
+/** CNPJ/CPF com máscara (só dígitos na base) */
+const mascaraDocumento = (d: string) =>
+  d.length === 14 ? d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : d.length === 11 ? d.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4') : d;
 const brl = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const pct = (n: number) => `${brl(n * 100)}%`;
 const dataBr = (iso: string) => iso.slice(0, 10).split('-').reverse().join('/');
@@ -59,7 +62,7 @@ function cabecalho(doc: jsPDF, titulo: string, c: Contexto) {
   doc.setTextColor('#555555');
   doc.text(`Período: ${dataBr(c.de)} a ${dataBr(c.ate)}`, M, 48);
   doc.text(c.empresa, L - M, 34, { align: 'right' });
-  if (c.documento) doc.text(c.documento, L - M, 48, { align: 'right' });
+  if (c.documento) doc.text(mascaraDocumento(c.documento), L - M, 48, { align: 'right' });
   doc.setDrawColor('#222222');
   doc.setLineWidth(0.8);
   doc.line(M, 56, L - M, 56);
@@ -144,6 +147,8 @@ function pdfDre(doc: jsPDF, modo: ModoDre, titulo: string, fatos: FatoDre[], c: 
     body: linhas.map((l) => [l.rotulo, ...l.valores]),
     columnStyles: { 0: { cellWidth: 'auto', minCellWidth: 150 } },
     didParseCell: (h: CellHookData) => {
+      // Colunas de valor alinhadas à direita (cabeçalho também)
+      if (h.section === 'head' && h.column.index > 0) h.cell.styles.halign = 'right';
       if (h.section !== 'body') return;
       const l = linhas[h.row.index];
       if (h.column.index > 0) h.cell.styles.halign = 'right';

@@ -2,7 +2,7 @@ import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { naoAutenticado } from '../../../core/erros.js';
 import { noTenant, validar, zUuid } from '../../../core/http.js';
-import { PERIODOS } from './calendario.js';
+import { hojeBrasilia, PERIODOS, proximoEnvio, resumoRecorrencia } from './calendario.js';
 import {
   alternarAtivo,
   enviarAgora,
@@ -27,6 +27,13 @@ const usuario = (req: Request): UsuarioAgendador => {
 // GET /api/relatorios/agendaveis → relatórios que o usuário pode agendar (com os tipos de período) e os períodos
 relatoriosRotas.get('/agendaveis', (req, res) => {
   res.json({ relatorios: relatoriosDoUsuario(usuario(req)), periodos: PERIODOS.map(([chave, nome]) => ({ chave, nome })) });
+});
+
+// POST /api/relatorios/agendamentos/previa { recorrencia, horario } → resumo em texto e o próximo envio (prévia do formulário)
+relatoriosRotas.post('/agendamentos/previa', (req, res) => {
+  const { recorrencia, horario } = validar(zAgendamento.pick({ recorrencia: true, horario: true }), req.body);
+  usuario(req);
+  res.json({ resumo: resumoRecorrencia(recorrencia), proximoEnvio: proximoEnvio(recorrencia, horario, hojeBrasilia()) });
 });
 
 // GET /api/relatorios/agendamentos → os agendamentos do usuário (administrador: todos)

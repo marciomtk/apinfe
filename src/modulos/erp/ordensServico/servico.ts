@@ -79,12 +79,14 @@ export async function salvarOrdem(trx: Trx, id: string, d: OsEntrada) {
 }
 
 /**
- * Exclui a OS. Com pagamento recebido (baixa na conta a receber) a API recusa: estorne antes. A conta a receber
+ * Exclui a OS. Faturada (concluída) a API recusa: desfature antes. Com pagamento recebido (baixa na conta a
+ * receber) também recusa: estorne antes. A conta a receber
  * em aberto e o estoque são desfeitos pelo front antes (mesma ordem de antes).
  */
 export async function excluirOrdem(trx: Trx, id: string) {
-  const os = await trx.selectFrom('ordensServico').select(['numero', 'receitaId']).where('id', '=', id).executeTakeFirst();
+  const os = await trx.selectFrom('ordensServico').select(['numero', 'receitaId', 'situacao']).where('id', '=', id).executeTakeFirst();
   if (!os) throw naoEncontrado('Ordem de serviço não encontrada');
+  if (os.situacao === 'concluida') throw conflito(`A ordem de serviço nº ${os.numero} está faturada e não pode ser excluída. Desfature antes de excluir.`);
   if (os.receitaId) {
     const pago = await trx
       .selectFrom('parcelaBaixas as b')

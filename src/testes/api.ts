@@ -1471,6 +1471,11 @@ try {
     assert.equal((await chamar('GET', '/ordens-servico/comissoes?de=2026-10-01&ate=2026-10-31', tokMec)).status, 403);
     assert.equal((await chamar('GET', '/ordens-servico/responsaveis', tokMec)).status, 200, 'qualquer usuário lista os responsáveis');
 
+    // Faturada não se exclui (desfaturar antes)
+    const exclusao = await chamar('DELETE', `/ordens-servico/${os.id}`, tokA);
+    assert.equal(exclusao.status, 409, 'OS faturada não é excluída');
+    assert.match(exclusao.corpo.erro ?? exclusao.corpo.mensagem ?? JSON.stringify(exclusao.corpo), /faturada/);
+
     // Reaberta: perde a comissão e sai do relatório
     const reaberta = (await chamar('PUT', `/ordens-servico/${os.id}`, tokA, { ...resalva, situacao: 'andamento' })).corpo as { servicos: Item[] };
     assert.equal(reaberta.servicos[0].comissao, undefined);

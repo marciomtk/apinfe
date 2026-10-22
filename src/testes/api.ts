@@ -1477,6 +1477,103 @@ try {
     assert.equal(((await chamar('GET', '/ordens-servico/comissoes?de=2026-10-01&ate=2026-10-31', tokA)).corpo as unknown[]).length, 0);
   });
 
+  await passo('ERP: agendador de relatórios (períodos, recorrência, permissões, envio em PDF por e-mail)', async () => {
+    const { intervaloDoPeriodo, proximoEnvio } = await import('../modulos/erp/relatorios/calendario.js');
+    const { enviarVencidos } = await import('../modulos/erp/relatorios/agendamentos.js');
+    // Períodos relativos (22/10/2026 é quinta; a semana vai de domingo a sábado)
+    assert.deepEqual(intervaloDoPeriodo('mes-atual', '2026-10-22'), { de: '2026-10-01', ate: '2026-10-31' });
+    assert.deepEqual(intervaloDoPeriodo('ultima-semana', '2026-10-22'), { de: '2026-10-11', ate: '2026-10-17' });
+    assert.deepEqual(intervaloDoPeriodo('proximo-mes', '2026-12-10'), { de: '2027-01-01', ate: '2027-01-31' });
+    assert.deepEqual(intervaloDoPeriodo('ultimos-12-meses', '2026-10-22'), { de: '2025-10-01', ate: '2026-09-30' });
+    // Próximo envio (horário de Brasília = UTC−3)
+    const agora = new Date('2026-10-22T12:00:00-03:00');
+    const iso = (d: Date | null) => d?.toISOString();
+    assert.equal(iso(proximoEnvio({ unidade: 'dia', cada: 1 }, '07:00', '2026-10-22', agora)), '2026-10-23T10:00:00.000Z', '07:00 de hoje já passou: amanhã');
+    assert.equal(iso(proximoEnvio({ unidade: 'dia', cada: 1 }, '18:30', '2026-10-22', agora)), '2026-10-22T21:30:00.000Z', 'ainda hoje');
+    assert.equal(iso(proximoEnvio({ unidade: 'semana', cada: 2, dias: [1] }, '07:00', '2026-10-22', agora)), '2026-11-02T10:00:00.000Z', 'segunda da semana seguinte à próxima (a cada 2)');
+    assert.equal(iso(proximoEnvio({ unidade: 'mes', cada: 1, modo: 'dia', dia: 31, ordem: 1, diaSemana: 1 }, '07:00', '2026-10-22', agora)), '2026-10-31T10:00:00.000Z');
+    assert.equal(iso(proximoEnvio({ unidade: 'mes', cada: 1, modo: 'dia', dia: 31, ordem: 1, diaSemana: 1 }, '07:00', '2026-11-01', new Date('2026-11-01T00:00:00-03:00'))), '2026-11-30T10:00:00.000Z', 'mês sem dia 31: o último');
+    assert.equal(iso(proximoEnvio({ unidade: 'mes', cada: 1, modo: 'ordinal', dia: 1, ordem: 1, diaSemana: 1 }, '07:00', '2026-10-22', agora)), '2026-11-02T10:00:00.000Z', 'primeira segunda-feira');
+    assert.equal(iso(proximoEnvio({ unidade: 'mes', cada: 1, modo: 'ordinal', dia: 1, ordem: 5, diaSemana: 5 }, '07:00', '2026-10-22', agora)), '2026-10-30T10:00:00.000Z', 'última sexta-feira');
+    assert.equal(iso(proximoEnvio({ unidade: 'ano', cada: 1, modo: 'dia', dia: 1, ordem: 1, diaSemana: 1, mes: 1 }, '07:00', '2026-10-22', agora)), '2027-01-01T10:00:00.000Z');
+
+    // Usuário comum: não vê Comissões (restrito ao administrador). Libera a vaga do plano inativando o mecânico
+    type U = { id: string; nome: string; usuario: string; email: string; perfilAcessoId: string; notificacoes: boolean };
+    const mec = ((await chamar('GET', '/usuarios', tokA)).corpo as U[]).find((u) => u.usuario === 'mec.a')!;
+    assert.equal((await chamar('PUT', `/usuarios/${mec.id}`, tokA, { nome: mec.nome, usuario: mec.usuario, email: mec.email, perfilAcessoId: mec.perfilAcessoId, notificacoes: mec.notificacoes, ativo: false })).status, 200);
+    const perfil =(await chamar('POST', '/usuarios/perfis', tokA, { nome: 'Relatórios', permissoes: ['vendas.vendas'] })).corpo;
+    assert.equal((await chamar('POST', '/usuarios', tokA, { nome: 'Analista', usuario: 'analista.a', email: 'analista@a.com', perfilAcessoId: perfil.id })).status, 201);
+    const tokAna = (await chamar('POST', '/auth/login', undefined, { usuario: 'analista.a', senha: senhaDoUltimoEmail() })).corpo.token;
+    const chaves = async (tok: string) => ((await chamar('GET', '/relatorios/agendaveis', tok)).corpo as { relatorios: { chave: string }[] }).relatorios.map((r) => r.chave);
+    assert.ok((await chaves(tokA)).includes('comissoes'));
+    assert.ok(!(await chaves(tokAna)).includes('comissoes'));
+    assert.ok((await chaves(tokAna)).includes('dre-gerencial'));
+
+    const novo = (relatorios: unknown[], extra: Record<string, unknown> = {}) => ({
+      nome: 'Resultado do mês',
+      relatorios,
+      recorrencia: { unidade: 'semana', cada: 1, dias: [1, 4] },
+      horario: '07:00',
+      emails: ['Dono@A.com', 'dono@a.com', 'contador@a.com'],
+      mensagem: 'Olá!\n\nSeguem os relatórios gerados no Rinocode ERP.',
+      ...extra,
+    });
+    const dre = { relatorio: 'dre-gerencial', tipoPeriodo: 'competencia', periodo: 'mes-atual' };
+    const comissoes = { relatorio: 'comissoes', tipoPeriodo: 'conclusao', periodo: 'ultimo-mes' };
+    assert.equal((await chamar('POST', '/relatorios/agendamentos', tokAna, novo([comissoes]))).status, 403, 'usuário comum não agenda Comissões');
+    assert.equal((await chamar('POST', '/relatorios/agendamentos', tokA, novo([]))).status, 400, 'sem relatório');
+    assert.equal((await chamar('POST', '/relatorios/agendamentos', tokA, novo(Array(11).fill(dre)))).status, 400, 'até 10 relatórios');
+    assert.equal((await chamar('POST', '/relatorios/agendamentos', tokA, novo([{ ...dre, tipoPeriodo: 'conclusao' }]))).status, 400, 'tipo de período do relatório');
+    assert.equal((await chamar('POST', '/relatorios/agendamentos', tokA, novo([dre], { recorrencia: { unidade: 'semana', cada: 1, dias: [] } }))).status, 400, 'semanal sem dia');
+
+    type Ag = { id: string; emails: string[]; ativo: boolean; proximoEnvio: string | null; resumo: string };
+    const ag = await chamar('POST', '/relatorios/agendamentos', tokA, novo([dre, comissoes]));
+    assert.equal(ag.status, 201, JSON.stringify(ag.corpo));
+    const a1 = ag.corpo as Ag;
+    assert.deepEqual(a1.emails, ['dono@a.com', 'contador@a.com'], 'e-mails sem repetição');
+    assert.ok(a1.proximoEnvio, 'já calcula o próximo envio');
+    assert.equal(a1.resumo, 'Enviar toda semana: segunda-feira, quinta-feira');
+    const daAna = (await chamar('POST', '/relatorios/agendamentos', tokAna, novo([dre], { nome: 'DRE da Ana' }))).corpo as Ag;
+    // Cada usuário vê os seus; o administrador vê todos
+    assert.deepEqual(((await chamar('GET', '/relatorios/agendamentos', tokAna)).corpo as Ag[]).map((x) => x.id), [daAna.id]);
+    assert.equal(((await chamar('GET', '/relatorios/agendamentos', tokA)).corpo as Ag[]).length, 2);
+    assert.equal((await chamar('DELETE', `/relatorios/agendamentos/${a1.id}`, tokAna)).status, 404, 'não mexe no agendamento de outro');
+
+    // Enviar agora: e-mail com os PDFs anexados
+    const antes = emailsEmConsole.length;
+    const envio = await chamar('POST', `/relatorios/agendamentos/${a1.id}/enviar`, tokA);
+    assert.equal(envio.corpo.situacao, 'enviado', JSON.stringify(envio.corpo));
+    const email = emailsEmConsole[antes] as (typeof emailsEmConsole)[number] & { anexos?: { nome: string; conteudo: Buffer }[] };
+    assert.equal(email.para, 'dono@a.com, contador@a.com');
+    assert.equal(email.assunto, 'Resultado do mês');
+    assert.equal(email.anexos?.length, 2);
+    assert.ok(email.anexos!.every((x) => x.nome.endsWith('.pdf') && x.conteudo.subarray(0, 4).toString() === '%PDF'), 'anexos em PDF');
+    assert.match(email.anexos![0].nome, /^dre-gerencial_\d{4}-\d{2}-01_a_/);
+
+    // Pausar tira o próximo envio; reativar calcula de novo
+    const pausado = (await chamar('POST', `/relatorios/agendamentos/${a1.id}/ativo`, tokA, { ativo: false })).corpo as Ag;
+    assert.equal(pausado.proximoEnvio, null);
+    assert.ok(((await chamar('POST', `/relatorios/agendamentos/${a1.id}/ativo`, tokA, { ativo: true })).corpo as Ag).proximoEnvio);
+
+    // Rotina: o vencido é enviado uma vez e o próximo envio avança
+    const futuro = new Date(Date.now() + 30 * 86_400_000);
+    const qtd = emailsEmConsole.length;
+    assert.ok((await enviarVencidos(futuro)) >= 2);
+    assert.equal(emailsEmConsole.length - qtd, 2, 'um e-mail por agendamento');
+    assert.equal(await enviarVencidos(futuro), 0, 'não reenvia');
+    const depois = ((await chamar('GET', '/relatorios/agendamentos', tokA)).corpo as Ag[]).find((x) => x.id === a1.id)!;
+    assert.ok(new Date(depois.proximoEnvio!) > futuro, 'próximo envio depois do envio');
+    const envios = (await chamar('GET', `/relatorios/agendamentos/${a1.id}/envios`, tokA)).corpo as { manual: boolean; situacao: string }[];
+    assert.deepEqual(envios.map((e) => [e.manual, e.situacao]), [
+      [false, 'enviado'],
+      [true, 'enviado'],
+    ]);
+
+    // O usuário exclui o próprio agendamento
+    assert.equal((await chamar('DELETE', `/relatorios/agendamentos/${daAna.id}`, tokAna)).status, 204);
+    assert.equal(((await chamar('GET', '/relatorios/agendamentos', tokAna)).corpo as Ag[]).length, 0);
+  });
+
   await passo('ERP: anexos no bucket privado do R2 (envio, link assinado, exclusão junto com o lançamento)', async () => {
     const { createServer: criarHttp } = await import('node:http');
     const objetos = new Map<string, Buffer>();

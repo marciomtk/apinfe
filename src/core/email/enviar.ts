@@ -20,7 +20,7 @@ function obterTransporte() {
   return transporte;
 }
 
-type Mensagem = { para: string; assunto: string; html: string };
+type Mensagem = { para: string; assunto: string; html: string; anexos?: { nome: string; conteudo: Buffer; tipo?: string }[] };
 
 /** Mensagens "enviadas" no modo console (os testes leem daqui) */
 export const emailsEmConsole: Mensagem[] = [];
@@ -30,10 +30,17 @@ export async function enviarEmail(msg: Mensagem) {
   if (env.EMAIL_MODO === 'console') {
     emailsEmConsole.push(msg);
     const links = [...msg.html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
-    console.log(`[e-mail não enviado: EMAIL_MODO=console] para ${msg.para} — ${msg.assunto}${links.length ? `\n  link: ${links[0]}` : ''}`);
+    const anexos = msg.anexos?.length ? `\n  anexos: ${msg.anexos.map((a) => `${a.nome} (${a.conteudo.length} bytes)`).join(', ')}` : '';
+    console.log(`[e-mail não enviado: EMAIL_MODO=console] para ${msg.para} — ${msg.assunto}${links.length ? `\n  link: ${links[0]}` : ''}${anexos}`);
     return;
   }
-  await obterTransporte().sendMail({ from: env.SMTP_FROM || env.SMTP_USER, to: msg.para, subject: msg.assunto, html: msg.html });
+  await obterTransporte().sendMail({
+    from: env.SMTP_FROM || env.SMTP_USER,
+    to: msg.para,
+    subject: msg.assunto,
+    html: msg.html,
+    attachments: msg.anexos?.map((a) => ({ filename: a.nome, content: a.conteudo, contentType: a.tipo ?? 'application/pdf' })),
+  });
 }
 
 /**

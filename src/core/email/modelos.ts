@@ -159,3 +159,24 @@ export function modeloBoasVindasAdm({ nome, usuario, senha, link }: { nome: stri
   `;
   return layoutBase({ previa: 'Seu acesso à área administrativa do Rino ERP está pronto', conteudo });
 }
+
+/** Envio do agendador de relatórios: a mensagem escrita no agendamento e a lista dos PDFs anexados */
+export function modeloRelatoriosAgendados({ titulo, mensagem, relatorios, empresa }: { titulo: string; mensagem: string; relatorios: string[]; empresa: string }) {
+  const paragrafos = mensagem
+    .split(/\n{2,}/)
+    .map((p) => `<p style="margin:0 0 14px 0; font-family:Arial, Helvetica, sans-serif; font-size:15px; line-height:22px; color:#4a5160;">${escapar(p).replace(/\n/g, '<br />')}</p>`)
+    .join('');
+  const lista = relatorios.map((r) => `<li style="margin:0 0 6px 0;">${escapar(r)}</li>`).join('');
+  const conteudo = `
+    <h1 style="margin:0 0 12px 0; font-family:Arial, Helvetica, sans-serif; font-size:22px; font-weight:700; color:#1a1d22;">
+      ${escapar(titulo)}
+    </h1>
+    ${paragrafos}
+    <p style="margin:0 0 8px 0; font-family:Arial, Helvetica, sans-serif; font-size:14px; font-weight:700; color:#1a1d22;">Relatórios em anexo (PDF):</p>
+    <ul style="margin:0 0 20px 0; padding-left:20px; font-family:Arial, Helvetica, sans-serif; font-size:14px; line-height:20px; color:#4a5160;">${lista}</ul>
+    <p style="margin:0; font-family:Arial, Helvetica, sans-serif; font-size:13px; line-height:20px; color:#8a919e;">
+      Envio automático agendado no Rinocode ERP${empresa ? ` por ${escapar(empresa)}` : ''}. Para parar de receber, peça a quem agendou para pausar ou excluir o agendamento em Relatórios → Agendador de relatórios.
+    </p>
+  `;
+  return layoutBase({ previa: `${relatorios.length} relatório(s) em anexo`, conteudo });
+}

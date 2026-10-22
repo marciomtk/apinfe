@@ -706,6 +706,27 @@ export interface OrdensServicoTabela extends ColunasTenant {
   dados: ColumnType<Record<string, unknown>, string, string>;
 }
 
+/** Agendador de relatórios: envio por e-mail (PDF) com recorrência */
+export interface AgendamentosRelatorioTabela extends ColunasTenant {
+  nome: string;
+  relatorios: ColumnType<{ relatorio: string; tipoPeriodo: string; periodo: string }[], string, string>;
+  recorrencia: ColumnType<Record<string, unknown>, string, string>;
+  horario: Generated<string>;
+  emails: ColumnType<string[], string, string>;
+  mensagem: Generated<string>;
+  ativo: Generated<boolean>;
+  inicio: Generated<Data>;
+  proximoEnvio: Date | null;
+  ultimoEnvio: Date | null;
+}
+
+export interface AgendamentosRelatorioEnviosTabela extends ColunasTenant {
+  agendamentoId: string;
+  manual: Generated<boolean>;
+  situacao: 'enviado' | 'erro';
+  mensagem: Generated<string>;
+}
+
 export interface Banco {
   tenants: TenantsTabela;
   produtos: ProdutosTabela;
@@ -743,6 +764,8 @@ export interface Banco {
   contaCaixaUsuarios: ContaCaixaUsuariosTabela;
   caixaSessoes: CaixaSessoesTabela;
   ordensServico: OrdensServicoTabela;
+  agendamentosRelatorio: AgendamentosRelatorioTabela;
+  agendamentosRelatorioEnvios: AgendamentosRelatorioEnviosTabela;
   contasPadrao: ContasPadraoTabela;
   caixaMovimentos: CaixaMovimentosTabela;
   transferencias: TransferenciasTabela;

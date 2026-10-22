@@ -21,6 +21,8 @@
     "dotenv": "^18.0.5",
     "express": "^5.2.1",
     "jose": "^6.2.12",
+    "jspdf": "^3.0.4",
+    "jspdf-autotable": "^5.0.9",
     "kysely": "^0.29.6",
     "nfewizard-io": "^1.1.4",
     "node-forge": "^1.4.0",

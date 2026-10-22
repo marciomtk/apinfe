@@ -174,6 +174,9 @@ export async function executarEnvio(trx: Trx, id: string, manual: boolean) {
     const autor = a.criadoPor ? await trx.selectFrom('usuarios').select(['nome', 'perfil']).where('id', '=', a.criadoPor).executeTakeFirst() : undefined;
     if (!autor) throw new Error('O usuário que criou o agendamento não existe mais');
     const empresa = await trx.selectFrom('tenants').select(['razaoSocial', 'nome', 'documento']).executeTakeFirst();
+    // Logotipo da empresa no cabeçalho do PDF (mesmo da impressão da tela)
+    const marca = await trx.selectFrom('empresasMarca').select(['imagem', 'tipo']).executeTakeFirst();
+    const logo = marca ? `data:${marca.tipo};base64,${marca.imagem.toString('base64')}` : null;
     const hoje = hojeBrasilia();
     const anexos: { nome: string; conteudo: Buffer }[] = [];
     const nomes: string[] = [];
@@ -182,7 +185,7 @@ export async function executarEnvio(trx: Trx, id: string, manual: boolean) {
       if (!rel) throw new Error(`Relatório desconhecido: ${r.relatorio}`);
       if (rel.soAdministrador && autor.perfil !== 'administrador') throw new Error(`Quem agendou não tem mais acesso ao relatório "${rel.nome}"`);
       const { de, ate } = intervaloDoPeriodo(r.periodo as Periodo, hoje);
-      const pdf = await gerarRelatorioPdf(trx, rel.chave, { empresa: empresa?.razaoSocial || empresa?.nome || '', documento: empresa?.documento ?? '', usuario: autor.nome, de, ate });
+      const pdf = await gerarRelatorioPdf(trx, rel.chave, { empresa: empresa?.razaoSocial || empresa?.nome || '', documento: empresa?.documento ?? '', logo, usuario: autor.nome, de, ate });
       anexos.push({ nome: nomeArquivo(rel.nome, de, ate), conteudo: pdf });
       nomes.push(`${rel.nome} — ${rotuloPeriodo(r.periodo)} (${de.split('-').reverse().join('/')} a ${ate.split('-').reverse().join('/')})`);
     }

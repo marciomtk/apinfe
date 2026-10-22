@@ -37,9 +37,11 @@ const agoraBr = () => {
   return `${dataBr(d)} ${d.slice(11, 16)}`;
 };
 
-interface Contexto {
+export interface Contexto {
   empresa: string;
   documento: string;
+  /** Logotipo da empresa (data URL PNG/JPEG), se houver */
+  logo?: string | null;
   usuario: string;
   de: string;
   ate: string;
@@ -49,24 +51,84 @@ function novoDoc(paisagem: boolean) {
   return new jsPDF({ unit: 'pt', format: 'a4', orientation: paisagem ? 'landscape' : 'portrait' });
 }
 
-const M = 28;
+/*
+ * Mesmo layout da impressão A4 do sistema (impressaoCaixa.ts / impressaoComissoes.ts no front):
+ * logo + título + "empresa · CNPJ/CPF" com linha grossa; informações em 3 colunas; quadro do total;
+ * seções com título sublinhado; tabelas com cabeçalho cinza; rodapé "Usuário logado · Rinocode ERP · data".
+ */
+const M = 40;
+const TEXTO = '#111111';
+const CINZA = '#555555';
 
-function cabecalho(doc: jsPDF, titulo: string, c: Contexto) {
+/** Cabeçalho e as informações (rótulo cinza em cima, valor embaixo); devolve o y para continuar */
+function cabecalho(doc: jsPDF, titulo: string, c: Contexto, infos: [string, string][]) {
   const L = doc.internal.pageSize.getWidth();
+  let x = M;
+  if (c.logo && /^data:image\/(png|jpeg);base64,/.test(c.logo)) {
+    try {
+      const p = doc.getImageProperties(c.logo);
+      const esc = Math.min(48 / p.width, 48 / p.height);
+      doc.addImage(c.logo, c.logo.startsWith('data:image/png') ? 'PNG' : 'JPEG', M, 24 + (48 - p.height * esc) / 2, p.width * esc, p.height * esc);
+      x = M + 60;
+    } catch {
+      // imagem inválida: segue sem o logo
+    }
+  }
+  doc.setTextColor(TEXTO);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor('#222222');
-  doc.text(titulo, M, 34);
+  doc.setFontSize(13.5);
+  doc.text(titulo, x, 44);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  doc.setTextColor('#555555');
-  doc.text(`Período: ${dataBr(c.de)} a ${dataBr(c.ate)}`, M, 48);
-  doc.text(c.empresa, L - M, 34, { align: 'right' });
-  if (c.documento) doc.text(mascaraDocumento(c.documento), L - M, 48, { align: 'right' });
-  doc.setDrawColor('#222222');
+  doc.setTextColor(CINZA);
+  doc.text(`${c.empresa}${c.documento ? ` · CNPJ/CPF ${mascaraDocumento(c.documento)}` : ''}`, x, 58);
+  doc.setDrawColor(TEXTO);
+  doc.setLineWidth(1.5);
+  doc.line(M, 80, L - M, 80);
+  // Informações em 3 colunas
+  const col = (L - 2 * M) / 3;
+  infos.forEach(([rotulo, valor], i) => {
+    const cx = M + (i % 3) * col;
+    const cy = 98 + Math.floor(i / 3) * 26;
+    doc.setFontSize(8);
+    doc.setTextColor(CINZA);
+    doc.text(rotulo, cx, cy);
+    doc.setFontSize(9);
+    doc.setTextColor(TEXTO);
+    doc.text(valor, cx, cy + 11);
+  });
+  return 98 + Math.ceil(infos.length / 3) * 26 + 4;
+}
+
+/** Quadro com borda: rótulo à esquerda e valor à direita, em negrito (como o "Total do caixa") */
+function quadroTotal(doc: jsPDF, y: number, rotulo: string, valor: string) {
+  const L = doc.internal.pageSize.getWidth();
+  doc.setDrawColor(TEXTO);
   doc.setLineWidth(0.8);
-  doc.line(M, 56, L - M, 56);
-  return 66;
+  doc.rect(M, y, L - 2 * M, 24);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(TEXTO);
+  doc.text(rotulo, M + 8, y + 16);
+  doc.text(valor, L - M - 8, y + 16, { align: 'right' });
+  return y + 24;
+}
+
+/** Título de seção (h2) com o valor à direita e linha embaixo; quebra a página se faltar espaço */
+function tituloSecao(doc: jsPDF, y: number, titulo: string, valor = '') {
+  const L = doc.internal.pageSize.getWidth();
+  if (y > doc.internal.pageSize.getHeight() - 120) {
+    doc.addPage();
+    y = 40;
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(TEXTO);
+  doc.text(titulo, M, y + 12);
+  if (valor) doc.text(valor, L - M, y + 12, { align: 'right' });
+  doc.setLineWidth(0.8);
+  doc.line(M, y + 17, L - M, y + 17);
+  return y + 24;
 }
 
 /** Rodapé padrão em todas as páginas */
@@ -76,21 +138,21 @@ function rodape(doc: jsPDF, c: Contexto) {
   const quando = agoraBr();
   for (let p = 1; p <= doc.getNumberOfPages(); p++) {
     doc.setPage(p);
-    doc.setFontSize(7);
-    doc.setTextColor('#555555');
+    doc.setFontSize(7.5);
+    doc.setTextColor(CINZA);
     doc.setFont('helvetica', 'normal');
-    doc.text(`Usuário: ${c.usuario}`, M, H - 12);
-    doc.text(quando, L - M, H - 12, { align: 'right' });
+    doc.text(`Usuário logado: ${c.usuario}`, M, H - 14);
+    doc.text(quando, L - M, H - 14, { align: 'right' });
     doc.setFont('helvetica', 'bold');
-    doc.text('Rinocode ERP', L / 2, H - 12, { align: 'center' });
+    doc.text('Rinocode ERP', L / 2, H - 14, { align: 'center' });
   }
 }
 
 const estiloTabela = {
-  theme: 'grid' as const,
-  styles: { font: 'helvetica', fontSize: 7.5, cellPadding: 3, lineColor: '#dddddd', lineWidth: 0.5, textColor: '#222222' },
-  headStyles: { fillColor: '#eef1f5', textColor: '#222222', fontStyle: 'bold' as const },
-  margin: { left: M, right: M, bottom: 30 },
+  theme: 'plain' as const,
+  styles: { font: 'helvetica', fontSize: 8, cellPadding: { top: 3, right: 4, bottom: 3, left: 4 }, textColor: TEXTO, lineColor: '#dddddd', lineWidth: { bottom: 0.6 } },
+  headStyles: { fillColor: '#f2f2f2', textColor: TEXTO, fontStyle: 'bold' as const, fontSize: 7.5 },
+  margin: { left: M, right: M, bottom: 34, top: 40 },
 };
 
 /* ---------------- DRE ---------------- */
@@ -98,7 +160,11 @@ const estiloTabela = {
 type ModoDre = 'analise' | 'gerencial' | 'centros';
 
 function pdfDre(doc: jsPDF, modo: ModoDre, titulo: string, fatos: FatoDre[], c: Contexto) {
-  const y = cabecalho(doc, titulo, c);
+  const y = cabecalho(doc, titulo, c, [
+    ['Período (competência)', `${dataBr(c.de)} a ${dataBr(c.ate)}`],
+    ['Envio automático', 'Agendador de relatórios'],
+    ['Impresso em', agoraBr()],
+  ]);
   const meses = mesesEntre(c.de, c.ate);
   const noMes = (m: string) => (f: FatoDre) => f.mes === m;
   const centros = [...new Set(fatos.map((f) => f.centro))].sort((a, b) => (a === SEM_CENTRO ? 1 : b === SEM_CENTRO ? -1 : a.localeCompare(b, 'pt-BR')));
@@ -163,29 +229,79 @@ function pdfDre(doc: jsPDF, modo: ModoDre, titulo: string, fatos: FatoDre[], c: 
 
 /* ---------------- Comissões ---------------- */
 
+const num = (n: number) => n.toLocaleString('pt-BR');
+const mesBr = (mes: string) => `${mes.slice(5, 7)}/${mes.slice(0, 4)}`;
+
+/** Igual à impressão A4 de Comissões da tela (front: pages/servicos/impressaoComissoes.ts) */
 async function pdfComissoes(doc: jsPDF, trx: Trx, c: Contexto) {
-  let y = cabecalho(doc, 'Comissões por usuário', c);
+  const L = doc.internal.pageSize.getWidth();
+  let y = cabecalho(doc, 'Comissões por usuário', c, [
+    ['Período (conclusão da OS)', `${dataBr(c.de)} a ${dataBr(c.ate)}`],
+    ['Responsável', 'Todos'],
+    ['Impresso em', agoraBr()],
+  ]);
   const dados = await relatorioComissoes(trx, { de: c.de, ate: c.ate });
-  const total = dados.reduce((t, u) => t + u.comissaoServicos + u.comissaoProdutos, 0);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor('#222222');
-  doc.text(`Total de comissões no período: R$ ${brl(total)}`, M, y + 4);
-  y += 16;
+  // A OS grava o nome do produto na descrição do item ao salvar
+  const nomeItem = (descricao: string) => descricao || 'Produto';
+  const total = (u: (typeof dados)[number]) => u.comissaoServicos + u.comissaoProdutos;
+  y = quadroTotal(doc, y, 'Total de comissões no período', `R$ ${brl(dados.reduce((t, u) => t + total(u), 0))}`);
   if (!dados.length) {
     doc.setFont('helvetica', 'normal');
-    doc.text('Nenhuma comissão em ordens de serviço concluídas no período.', M, y + 6);
+    doc.setFontSize(9);
+    doc.text('Nenhuma comissão no período.', M, y + 22);
     return;
   }
+  y += 8;
   for (const u of dados) {
+    y = tituloSecao(doc, y + 10, u.nome, `R$ ${brl(total(u))}`);
+    // Resumo: base e comissão de serviços e de produtos (rótulo cinza em cima)
+    const col = (L - 2 * M) / 4;
+    (
+      [
+        ['Serviços (base)', u.baseServicos],
+        ['Comissão de serviços', u.comissaoServicos],
+        ['Produtos (base)', u.baseProdutos],
+        ['Comissão de produtos', u.comissaoProdutos],
+      ] as const
+    ).forEach(([rotulo, v], i) => {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(CINZA);
+      doc.text(rotulo, M + 4 + i * col, y + 8);
+      doc.setFontSize(9);
+      doc.setTextColor(TEXTO);
+      doc.text(`R$ ${brl(v)}`, M + 4 + i * col, y + 19);
+    });
+    y += 28;
+    // Metas do mês
+    for (const m of u.metas) {
+      doc.setFontSize(8.5);
+      doc.setTextColor('#333333');
+      const texto = `• ${m.atingida ? 'Meta atingida' : 'Meta não atingida'}: ${m.tipo === 'servico' ? 'Serviços' : 'Produtos'} em ${mesBr(m.mes)} — R$ ${brl(m.total)} de R$ ${brl(m.meta)}${m.atingida ? ` (comissão de ${num(m.percentual)}% em todos os itens do mês)` : ''}`;
+      const linhas = doc.splitTextToSize(texto, L - 2 * M - 10) as string[];
+      doc.text(linhas, M + 6, y + 6);
+      y += linhas.length * 11;
+    }
     autoTable(doc, {
       ...estiloTabela,
-      startY: y,
-      head: [[{ content: `${u.nome} — Comissão: R$ ${brl(u.comissaoServicos + u.comissaoProdutos)}  (serviços R$ ${brl(u.comissaoServicos)} · produtos R$ ${brl(u.comissaoProdutos)})`, colSpan: 8 }], ['OS', 'Data', 'Cliente', 'Tipo', 'Item', 'Base (R$)', '%', 'Comissão (R$)']],
-      body: u.itens.map((i) => [String(i.osNumero), dataBr(i.data), i.cliente, i.tipo === 'servico' ? 'Serviço' : 'Produto', i.descricao || 'Produto', brl(i.base), `${brl(i.percentual)}%${i.metaAtingida ? ' (meta)' : ''}`, brl(i.comissao)]),
-      columnStyles: { 5: { halign: 'right' }, 6: { halign: 'right' }, 7: { halign: 'right' } },
+      startY: y + 2,
+      head: [['OS', 'Conclusão', 'Cliente', 'Tipo', 'Item', 'Qtd.', 'Base (R$)', '%', 'Comissão (R$)']],
+      body: [
+        ...u.itens.map((i) => [`nº ${i.osNumero}`, dataBr(i.data), i.cliente, i.tipo === 'servico' ? 'Serviço' : 'Produto', nomeItem(i.descricao), num(i.quantidade), brl(i.base), `${num(i.percentual)}${i.metaAtingida ? ' (meta)' : ''}`, brl(i.comissao)]),
+        [{ content: `Total de ${u.nome}`, colSpan: 8 }, brl(total(u))],
+      ],
+      columnStyles: { 5: { halign: 'right' }, 6: { halign: 'right' }, 7: { halign: 'right' }, 8: { halign: 'right' } },
+      didParseCell: (h: CellHookData) => {
+        if (h.section === 'head' && h.column.index >= 5) h.cell.styles.halign = 'right';
+        // Linha do total do usuário: negrito com linha em cima
+        if (h.section === 'body' && h.row.index === u.itens.length) {
+          h.cell.styles.fontStyle = 'bold';
+          h.cell.styles.lineWidth = { top: 0.8, bottom: 0.6 };
+          h.cell.styles.lineColor = TEXTO;
+        }
+      },
     });
-    y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 14;
+    y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
   }
 }
 

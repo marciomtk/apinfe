@@ -33,7 +33,7 @@ const lerEmpresa = async (trx: Trx, tenantId: string) => {
     .select([
       't.tipoPessoa', 't.documento', 't.razaoSocial', 't.nome', 't.inscricaoEstadual', 't.email', 't.telefone',
       't.cep', 't.logradouro', 't.numero', 't.complemento', 't.bairro', 't.cidade', 't.cidadeIbge', 't.uf',
-      't.cnae', 'c.descricao as cnaeDescricao', 't.dataFundacao', 't.regime', 't.optanteMei', 't.vendeProduto', 't.vendeServico', 't.osCampos', 't.habilitarFrota',
+      't.cnae', 'c.descricao as cnaeDescricao', 't.dataFundacao', 't.regime', 't.optanteMei', 't.vendeProduto', 't.vendeServico', 't.vendeGourmet', 't.osCampos', 't.habilitarFrota',
     ])
     .where('t.id', '=', tenantId)
     .executeTakeFirstOrThrow();
@@ -49,6 +49,7 @@ const lerEmpresa = async (trx: Trx, tenantId: string) => {
     optanteMei: t.optanteMei,
     vendeProduto: t.vendeProduto,
     vendeServico: t.vendeServico,
+    vendeGourmet: t.vendeGourmet,
     osCampos: t.osCampos ?? [],
     habilitarFrota: t.habilitarFrota,
     endereco: { cep: t.cep, logradouro: t.logradouro, numero: t.numero, complemento: t.complemento, bairro: t.bairro, cidade: t.cidade, cidadeIbge: t.cidadeIbge, uf: t.uf },
@@ -73,6 +74,8 @@ const zEmpresa = z
     optanteMei: z.boolean().default(false),
     vendeProduto: z.boolean().default(false),
     vendeServico: z.boolean().default(false),
+    /** Restaurante, lanchonete, delivery… (tom de cardápio nas descrições do Agente Rino-I.A) */
+    vendeGourmet: z.boolean().default(false),
     /** Campos personalizados da OS (até 10) */
     osCampos: z
       .array(
@@ -104,7 +107,7 @@ const zEmpresa = z
     telefone: z.string().trim().refine((v) => v.replace(/\D/g, '').length >= 10, 'Informe o telefone com DDD'),
     email: zEmail,
   })
-  .refine((d) => d.vendeProduto || d.vendeServico, { message: 'Selecione ao menos uma opção', path: ['vende'] });
+  .refine((d) => d.vendeProduto || d.vendeServico || d.vendeGourmet, { message: 'Selecione ao menos uma opção', path: ['vende'] });
 
 // PUT /api/empresa → só o administrador da empresa
 empresaRotas.put('/', exigirAdministrador, async (req, res) => {
@@ -131,6 +134,7 @@ empresaRotas.put('/', exigirAdministrador, async (req, res) => {
         optanteMei: d.optanteMei,
         vendeProduto: d.vendeProduto,
         vendeServico: d.vendeServico,
+        vendeGourmet: d.vendeGourmet,
         habilitarFrota: d.vendeServico && d.habilitarFrota,
         osCampos: JSON.stringify(d.osCampos.map((c) => ({ ...c, mascara: c.usarMascara ? c.mascara : '' }))),
         cep: d.endereco.cep,

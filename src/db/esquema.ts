@@ -61,6 +61,8 @@ export interface TenantsTabela {
   optanteMei: Generated<boolean>;
   vendeProduto: Generated<boolean>;
   vendeServico: Generated<boolean>;
+  /** Ramo de alimentação (restaurante, lanchonete, delivery): o Agente Rino-I.A escreve em tom de cardápio */
+  vendeGourmet: Generated<boolean>;
   /** Campos personalizados da ordem de serviço (até 10) */
   osCampos: ColumnType<CampoOS[], string | undefined, string>;
   /** Frota de veículos no cadastro do cliente (oficinas) */

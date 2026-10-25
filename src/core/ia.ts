@@ -158,25 +158,44 @@ export interface DadosDescricaoProduto {
   nome: string;
   categoria?: string;
   unidade?: string;
-  ncmDescricao?: string;
+  /** Insumos da ficha técnica (ex.: açaí, uva, granola, leite em pó) */
+  ingredientes?: string[];
+  /** true: parágrafo + lista em HTML; false: só um ou dois parágrafos de texto corrido */
+  formatado: boolean;
+  /** Empresa do ramo de alimentação (restaurante, lanchonete, delivery): tom de cardápio */
+  gourmet: boolean;
 }
 
-const PROMPT_DESCRICAO = `Você é o Agente Rino-I.A e escreve descrições de produto para lojas virtuais brasileiras.
-Escreva em português do Brasil uma descrição comercial do produto informado, em HTML simples:
-- um parágrafo curto (<p>) apresentando o produto, com o nome dele em <strong>;
-- uma lista (<ul><li>) com 3 a 5 características ou usos;
-- um parágrafo final curto convidando à compra.
-Use só as tags p, strong, em, ul, ol e li (sem estilos, classes, links, imagens ou títulos).
-Não invente dados técnicos que não estejam no nome ou nas informações (peso, volume, marca, garantia, preço, validade):
-quando não souber, fale de forma geral. Responda só com o HTML, sem comentários e sem bloco de código.`;
+/**
+ * O card do e-commerce já mostra a foto e o nome: a descrição complementa, sem repetir o nome. Com ingredientes
+ * da ficha técnica, a IA fala deles; sem dados, fala de forma geral (nada de peso, marca, garantia ou preço).
+ */
+function promptDescricao(d: DadosDescricaoProduto) {
+  const tom = d.gourmet
+    ? 'A empresa é do ramo de alimentação (restaurante, lanchonete, delivery): escreva como num cardápio, de forma apetitosa, falando de sabor, textura, aroma e de como o prato ou a bebida é servido.'
+    : 'Escreva de forma comercial e objetiva, destacando benefícios e usos do produto.';
+  const formato = d.formatado
+    ? 'Formato: HTML simples com um parágrafo curto (<p>) e uma lista (<ul><li>) com 3 a 5 itens; use <strong> só para destacar uma ou duas palavras. Use apenas as tags p, strong, em, ul e li.'
+    : 'Formato: texto corrido, sem listas e sem formatação, em um ou dois parágrafos curtos, cada um dentro de <p>. Use apenas a tag p.';
+  return `Você é o Agente Rino-I.A e escreve descrições de produto para lojas virtuais e cardápios digitais brasileiros.
+A descrição aparece no card do produto, logo abaixo da foto e do nome. Por isso:
+- NÃO escreva o nome do produto, nem comece apresentando o produto pelo nome (o card já mostra o nome);
+- vá direto ao que importa: características, ingredientes, sabor, uso ou ocasião;
+- seja breve: no máximo 60 palavras.
+${tom}
+Se houver ingredientes, cite os principais de forma natural. Não invente dados que não estejam nas informações
+(peso, volume, marca, garantia, preço, validade, calorias); quando não souber, fale de forma geral.
+${formato}
+Sem estilos, classes, links, imagens ou títulos. Responda só com o HTML, sem comentários e sem bloco de código.`;
+}
 
-/** Gera a descrição (HTML simples) a partir do nome e do que o cadastro já tem */
+/** Gera a descrição a partir do nome, da categoria e dos ingredientes da ficha técnica */
 export async function sugerirDescricaoProduto(c: ConfigIa, d: DadosDescricaoProduto): Promise<string> {
   const info = [
     `Produto: ${d.nome}`,
     d.categoria && `Categoria: ${d.categoria}`,
     d.unidade && `Unidade de venda: ${d.unidade}`,
-    d.ncmDescricao && `Classificação fiscal (NCM): ${d.ncmDescricao}`,
+    d.ingredientes?.length && `Ingredientes (ficha técnica): ${d.ingredientes.join(', ')}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -186,8 +205,8 @@ export async function sugerirDescricaoProduto(c: ConfigIa, d: DadosDescricaoProd
     {
       method: 'POST',
       body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: `${PROMPT_DESCRICAO}\n\n${info}` }] }],
-        generationConfig: { temperature: 0.6, maxOutputTokens: 1200 },
+        contents: [{ role: 'user', parts: [{ text: `${promptDescricao(d)}\n\n${info}` }] }],
+        generationConfig: { temperature: 0.7, maxOutputTokens: 800 },
       }),
     },
     'Falha ao gerar a descrição com IA',
@@ -195,7 +214,8 @@ export async function sugerirDescricaoProduto(c: ConfigIa, d: DadosDescricaoProd
   if (!res.ok) throw await erroProvedor(res, 'Falha ao gerar a descrição com IA');
   const corpo = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
   const bruto = (corpo.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').replace(/^```(?:html)?\s*|\s*```$/g, '').trim();
-  const html = limparHtml(bruto);
+  // Sem formatação: mesmo que a IA mande lista ou negrito, fica só texto em parágrafos
+  const html = d.formatado ? limparHtml(bruto) : limparHtml(bruto.replace(/<li\b[^>]*>/gi, '<p>').replace(/<\/li>/gi, '</p>').replace(/<\/?(ul|ol|strong|b|em|i|u|s)\b[^>]*>/gi, ''));
   if (!html) throw new ErroApi(502, 'A IA não devolveu uma descrição. Tente de novo.', 'ia_resposta_invalida');
   return html;
 }

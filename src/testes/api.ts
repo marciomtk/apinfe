@@ -1941,6 +1941,25 @@ try {
       assert.equal(descricao.status, 200, JSON.stringify(descricao.corpo));
       assert.equal(descricao.corpo.html, '<p>A <strong>PIZZA</strong> boa</p><ul><li>Massa fina</li></ul><a>x</a>');
       assert.match(pedidos.at(-1)!.corpo, /Produto: PIZZA MUSSARELA\\nCategoria: Pizzas/, 'o nome e a categoria vão para a IA');
+      const prompt1 = pedidos.at(-1)!.corpo;
+      assert.match(prompt1, /NÃO escreva o nome do produto/, 'o card já mostra o nome');
+      assert.match(prompt1, /Escreva de forma comercial/, 'empresa comum: tom comercial');
+      // Ingredientes da ficha técnica; sem formatação: só parágrafos (lista e negrito saem)
+      const simples = await chamar('POST', '/agente-ia/descricao-produto', tokA, { nome: 'AÇAÍ 300ML', ingredientes: ['Açaí', 'Uva', 'Granola', 'Leite em pó'], formatado: false });
+      assert.equal(simples.status, 200, JSON.stringify(simples.corpo));
+      assert.equal(simples.corpo.html, '<p>A PIZZA boa</p><p>Massa fina</p><a>x</a>');
+      assert.match(pedidos.at(-1)!.corpo, /Ingredientes \(ficha técnica\): Açaí, Uva, Granola, Leite em pó/);
+      assert.match(pedidos.at(-1)!.corpo, /texto corrido, sem listas/);
+      // Empresa "Gourmet": tom de cardápio
+      const lida = (await chamar('GET', '/empresa', tokA)).corpo;
+      // A consulta traz o CNAE com a descrição; a gravação recebe só o código
+      const empresa = { ...lida, cnae: lida.cnae?.codigo };
+      const gourmet = await chamar('PUT', '/empresa', tokA, { ...empresa, vendeGourmet: true });
+      assert.equal(gourmet.status, 200, JSON.stringify(gourmet.corpo));
+      assert.equal(gourmet.corpo.vendeGourmet, true);
+      await chamar('POST', '/agente-ia/descricao-produto', tokA, { nome: 'AÇAÍ 300ML' });
+      assert.match(pedidos.at(-1)!.corpo, /como num cardápio, de forma apetitosa/);
+      assert.equal((await chamar('PUT', '/empresa', tokA, { ...empresa, vendeGourmet: false })).status, 200);
       assert.ok(!JSON.stringify(salvo.corpo).includes('chave-certa'), 'a chave não volta');
       // Trocar só o modelo mantém a chave
       assert.equal((await chamar('PUT', '/plataforma/ia', master, { provedor: 'gemini', modelo: 'gemini-2.5-flash' })).status, 200);

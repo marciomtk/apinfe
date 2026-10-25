@@ -151,3 +151,74 @@ export async function extrairDocumento(c: ConfigIa, arquivo: { tipoMime: string;
     observacao: texto(j.observacao, 500),
   };
 }
+
+/* =========================== Agente Rino-I.A: descrição de produto =========================== */
+
+export interface DadosDescricaoProduto {
+  nome: string;
+  categoria?: string;
+  unidade?: string;
+  ncmDescricao?: string;
+}
+
+const PROMPT_DESCRICAO = `Você é o Agente Rino-I.A e escreve descrições de produto para lojas virtuais brasileiras.
+Escreva em português do Brasil uma descrição comercial do produto informado, em HTML simples:
+- um parágrafo curto (<p>) apresentando o produto, com o nome dele em <strong>;
+- uma lista (<ul><li>) com 3 a 5 características ou usos;
+- um parágrafo final curto convidando à compra.
+Use só as tags p, strong, em, ul, ol e li (sem estilos, classes, links, imagens ou títulos).
+Não invente dados técnicos que não estejam no nome ou nas informações (peso, volume, marca, garantia, preço, validade):
+quando não souber, fale de forma geral. Responda só com o HTML, sem comentários e sem bloco de código.`;
+
+/** Gera a descrição (HTML simples) a partir do nome e do que o cadastro já tem */
+export async function sugerirDescricaoProduto(c: ConfigIa, d: DadosDescricaoProduto): Promise<string> {
+  const info = [
+    `Produto: ${d.nome}`,
+    d.categoria && `Categoria: ${d.categoria}`,
+    d.unidade && `Unidade de venda: ${d.unidade}`,
+    d.ncmDescricao && `Classificação fiscal (NCM): ${d.ncmDescricao}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  const res = await chamar(
+    `${base()}/v1beta/models/${encodeURIComponent(c.modelo)}:generateContent`,
+    c.chave,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: `${PROMPT_DESCRICAO}\n\n${info}` }] }],
+        generationConfig: { temperature: 0.6, maxOutputTokens: 1200 },
+      }),
+    },
+    'Falha ao gerar a descrição com IA',
+  );
+  if (!res.ok) throw await erroProvedor(res, 'Falha ao gerar a descrição com IA');
+  const corpo = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+  const bruto = (corpo.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').replace(/^```(?:html)?\s*|\s*```$/g, '').trim();
+  const html = limparHtml(bruto);
+  if (!html) throw new ErroApi(502, 'A IA não devolveu uma descrição. Tente de novo.', 'ia_resposta_invalida');
+  return html;
+}
+
+/**
+ * HTML da descrição: só as tags de formatação do editor (p, br, strong/b, em/i, u, s, ul, ol, li, h2, h3, a com
+ * http/https) e text-align no style; o resto (scripts, eventos, estilos, iframes…) sai.
+ */
+export function limparHtml(html: string): string {
+  const permitidas = new Set(['p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'ul', 'ol', 'li', 'h2', 'h3', 'a']);
+  const semPerigosas = html.replace(/<(script|style|iframe|object|embed|template|svg|math)[\s\S]*?<\/\1\s*>/gi, '').replace(/<!--[\s\S]*?-->/g, '');
+  return semPerigosas
+    .replace(/<\/?([a-z0-9]+)([^>]*)>/gi, (tag, nome: string, attrs: string) => {
+      const n = nome.toLowerCase();
+      if (!permitidas.has(n)) return '';
+      if (tag.startsWith('</')) return `</${n}>`;
+      if (n === 'a') {
+        const href = /href\s*=\s*"([^"]*)"/i.exec(attrs)?.[1] ?? /href\s*=\s*'([^']*)'/i.exec(attrs)?.[1] ?? '';
+        return /^https?:\/\//i.test(href) ? `<a href="${href.replace(/"/g, '&quot;')}" target="_blank" rel="noopener noreferrer">` : '<a>';
+      }
+      const alinhamento = /text-align\s*:\s*(left|center|right|justify)/i.exec(attrs)?.[1]?.toLowerCase();
+      return alinhamento && ['p', 'h2', 'h3', 'li'].includes(n) ? `<${n} style="text-align: ${alinhamento}">` : `<${n}>`;
+    })
+    .trim()
+    .slice(0, 20_000);
+}

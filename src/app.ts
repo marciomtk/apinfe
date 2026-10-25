@@ -25,6 +25,7 @@ import { tabelasFiscaisErpRotas } from './modulos/erp/tabelasFiscais/rotas.js';
 import { gruposTributariosRotas } from './modulos/erp/gruposTributarios/rotas.js';
 import { arquivosRotas } from './modulos/erp/arquivos.js';
 import { imagensRotas } from './modulos/erp/imagens.js';
+import { agenteIaRotas } from './modulos/erp/agenteIa.js';
 import { logsErpRotas } from './modulos/erp/logs.js';
 import { importacoesRotas } from './modulos/erp/importacoes.js';
 import { iaPlataformaRotas } from './modulos/plataforma/ia/rotas.js';
@@ -106,6 +107,7 @@ export function criarApp(opcoes: { rotasFiscais?: Router } = {}) {
   erp.use('/financeiro', financeiroRotas);
   erp.use('/arquivos', arquivosRotas);
   erp.use('/imagens', imagensRotas);
+  erp.use('/agente-ia', agenteIaRotas);
   erp.use('/logs', logsErpRotas);
   erp.use('/importacoes', importacoesRotas);
   api.use('/', erp);

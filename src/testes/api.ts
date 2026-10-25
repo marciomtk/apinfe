@@ -1883,6 +1883,11 @@ try {
         const props = JSON.parse(pedidos.at(-1)!.corpo).generationConfig?.responseSchema?.properties ?? {};
         const vazio = Object.entries(props as Record<string, { enum?: string[] }>).find(([, v]) => v.enum?.some((x) => !x));
         if (vazio) return void res.writeHead(400).end(JSON.stringify({ error: { message: `response_schema.properties[${vazio[0]}].enum: cannot be empty` } }));
+        // Agente Rino-I.A (descrição de produto): HTML com sujeira para conferir a limpeza
+        if (pedidos.at(-1)!.corpo.includes('Agente Rino-I.A')) {
+          const html = '```html\n<p onclick="roubar()" class="x">A <strong>PIZZA</strong> <span>boa</span></p><script>alert(1)</script><ul><li style="color:red">Massa fina</li></ul><img src=x onerror=alert(1)><a href="javascript:alert(1)">x</a>\n```';
+          return void res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: html }] } }] }));
+        }
         res.end(
           JSON.stringify({
             candidates: [
@@ -1923,12 +1928,19 @@ try {
       }));
     try {
       assert.equal((await enviar('%PDF-1.4 boleto')).status, 409, 'sem configuração no /adm');
+      assert.equal((await chamar('POST', '/agente-ia/descricao-produto', tokA, { nome: 'PIZZA MUSSARELA' })).status, 409, 'Agente Rino-I.A sem configuração');
       assert.equal((await chamar('GET', '/plataforma/ia', operador)).status, 403, 'só master');
       assert.equal((await chamar('PUT', '/plataforma/ia', master, { provedor: 'gemini', modelo: 'gemini-2.5-flash', chave: 'chave-errada' })).status, 502, 'chave inválida não é gravada');
       assert.equal((await chamar('GET', '/plataforma/ia', master)).corpo.configurado, false);
       const salvo = await chamar('PUT', '/plataforma/ia', master, { provedor: 'gemini', modelo: 'gemini-2.5-flash', chave: 'chave-certa-1234' });
       assert.equal(salvo.status, 200, JSON.stringify(salvo.corpo));
       assert.equal(salvo.corpo.chaveFinal, '1234');
+      // Agente Rino-I.A: descrição em HTML simples, limpa (sem script, eventos, estilos, imagem nem link javascript:)
+      assert.equal((await chamar('POST', '/agente-ia/descricao-produto', tokA, { nome: 'P' })).status, 400);
+      const descricao = await chamar('POST', '/agente-ia/descricao-produto', tokA, { nome: 'PIZZA MUSSARELA', categoria: 'Pizzas', unidade: 'Unidade (UN)' });
+      assert.equal(descricao.status, 200, JSON.stringify(descricao.corpo));
+      assert.equal(descricao.corpo.html, '<p>A <strong>PIZZA</strong> boa</p><ul><li>Massa fina</li></ul><a>x</a>');
+      assert.match(pedidos.at(-1)!.corpo, /Produto: PIZZA MUSSARELA\\nCategoria: Pizzas/, 'o nome e a categoria vão para a IA');
       assert.ok(!JSON.stringify(salvo.corpo).includes('chave-certa'), 'a chave não volta');
       // Trocar só o modelo mantém a chave
       assert.equal((await chamar('PUT', '/plataforma/ia', master, { provedor: 'gemini', modelo: 'gemini-2.5-flash' })).status, 200);

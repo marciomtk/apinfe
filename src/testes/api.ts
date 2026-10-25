@@ -1710,6 +1710,9 @@ try {
     const enviar = (nome: string, corpo: string | Buffer, tok = tokA) =>
       fetch(`${base}/arquivos?nome=${encodeURIComponent(nome)}`, { method: 'POST', headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/octet-stream' }, body: typeof corpo === "string" ? corpo : new Uint8Array(corpo) })
         .then(async (r) => ({ status: r.status, corpo: await r.json().catch(() => null) }));
+    const enviarFoto = (nome: string, corpo: Buffer) =>
+      fetch(`${base}/arquivos/foto?nome=${encodeURIComponent(nome)}`, { method: 'POST', headers: { authorization: `Bearer ${tokA}`, 'content-type': 'application/octet-stream' }, body: new Uint8Array(corpo) })
+        .then(async (r) => ({ status: r.status, corpo: await r.json().catch(() => null) }));
     try {
       const pdf = await enviar('C:\\pasta\\comprovante luz.pdf', '%PDF-1.4 teste');
       assert.equal(pdf.status, 201, JSON.stringify(pdf.corpo));
@@ -1719,6 +1722,20 @@ try {
       assert.equal(objetos.get(`${tenantA}/${pdf.corpo.id}`)?.toString(), '%PDF-1.4 teste', 'gravado no bucket com a chave da empresa');
       assert.equal((await enviar('virus.exe', 'MZ')).status, 400, 'tipo não permitido');
       assert.equal((await enviar('vazio.pdf', '')).status, 400);
+
+      // Foto de produto: só imagem, até 2 MB, na subpasta "produtos" da empresa
+      const foto = await enviarFoto('frente.png', Buffer.from('png-de-teste'));
+      assert.equal(foto.status, 201, JSON.stringify(foto.corpo));
+      assert.equal(foto.corpo.tipo, 'image/png');
+      assert.ok(objetos.has(`${tenantA}/produtos/${foto.corpo.id}`), 'foto na subpasta produtos da empresa');
+      assert.equal((await chamar('GET', `/arquivos/${foto.corpo.id}/link`, tokA)).status, 200);
+      const fotoPdf = await enviarFoto('manual.pdf', Buffer.from('%PDF'));
+      assert.equal(fotoPdf.status, 400, 'foto só aceita imagem');
+      const grande = await enviarFoto('grande.jpg', Buffer.alloc(2 * 1024 * 1024 + 1));
+      assert.equal(grande.status, 400);
+      assert.equal(grande.corpo.erro, 'O arquivo passa de 2 MB');
+      assert.equal((await chamar('DELETE', `/arquivos/${foto.corpo.id}`, tokA)).status, 204);
+      assert.equal(objetos.has(`${tenantA}/produtos/${foto.corpo.id}`), false, 'excluir apaga a foto do bucket');
 
       const link = await chamar('GET', `/arquivos/${pdf.corpo.id}/link`, tokA);
       assert.equal(link.status, 200, JSON.stringify(link.corpo));

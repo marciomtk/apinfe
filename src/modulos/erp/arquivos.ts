@@ -41,25 +41,26 @@ const publico = (a: { id: string; nome: string; tipoMime: string; tamanho: numbe
 
 /**
  * Confere e guarda um arquivo enviado (corpo bruto + nome): vai para o R2 e depois para o banco.
- * tipos = extensões aceitas (padrão: as da tela de anexos). Usada pelo envio de anexos e pela leitura com IA.
+ * tipos = extensões aceitas (padrão: as da tela de anexos); maximo = tamanho máximo em bytes (padrão 10 MB).
+ * Usada pelo envio de anexos, das fotos de produto e pela leitura com IA.
  */
-export async function receberArquivo(req: Request, nomeBruto: unknown, corpo: unknown, tipos: Record<string, string> = TIPOS) {
+export async function receberArquivo(req: Request, nomeBruto: unknown, corpo: unknown, tipos: Record<string, string> = TIPOS, maximo = TAMANHO_MAXIMO) {
   const u = req.usuario;
   if (!u || u.escopo !== 'tenant') throw naoAutenticado();
   const nome = validar(zNome, nomeBruto);
   if (!Buffer.isBuffer(corpo) || !corpo.length) throw requisicaoInvalida('O arquivo está vazio');
-  if (corpo.length > TAMANHO_MAXIMO) throw requisicaoInvalida('O arquivo passa de 10 MB');
+  if (corpo.length > maximo) throw requisicaoInvalida(`O arquivo passa de ${maximo / 1024 / 1024} MB`);
   const extensao = /\.([a-z0-9]+)$/i.exec(nome)?.[1]?.toLowerCase() ?? '';
   const tipo = tipos[extensao];
   if (!tipo) throw requisicaoInvalida(`Tipo de arquivo não permitido: envie ${Object.keys(tipos).join(', ').toUpperCase()}`);
   return { nome, tipo, corpo };
 }
 
-/** Grava no R2 e no banco; se o banco falhar, o arquivo sai do R2 */
-export async function guardarArquivo(req: Request, a: { nome: string; tipo: string; corpo: Buffer }) {
+/** Grava no R2 e no banco; se o banco falhar, o arquivo sai do R2. pasta = subpasta da empresa (ex.: "produtos") */
+export async function guardarArquivo(req: Request, a: { nome: string; tipo: string; corpo: Buffer }, pasta = '') {
   const u = req.usuario!;
   const id = crypto.randomUUID();
-  const chave = `${u.escopo === 'tenant' ? u.tenantId : ''}/${id}`;
+  const chave = `${u.escopo === 'tenant' ? u.tenantId : ''}/${pasta ? `${pasta}/` : ''}${id}`;
   await enviarAnexo(chave, a.corpo, a.tipo);
   try {
     const r = await noTenant(req, (trx) =>
@@ -78,6 +79,17 @@ export const TAMANHO_MAXIMO_ARQUIVO = TAMANHO_MAXIMO;
 arquivosRotas.post('/', express.raw({ type: () => true, limit: TAMANHO_MAXIMO + 1024 }), async (req, res) => {
   const a = await receberArquivo(req, req.query.nome, req.body);
   res.status(201).json(await guardarArquivo(req, a));
+});
+
+/** Fotos de produto: só imagem (JPG, PNG, WEBP) e até 2 MB; ficam na subpasta "produtos" da empresa */
+const TIPOS_FOTO: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const TAMANHO_MAXIMO_FOTO = 2 * 1024 * 1024;
+
+// POST /api/arquivos/foto?nome=frente.jpg (corpo = a imagem) → { id, nome, tipo, tamanho }
+// O corpo aceita até 10 MB para a recusa sair com a mensagem certa ("passa de 2 MB") em vez de um 413 genérico
+arquivosRotas.post('/foto', express.raw({ type: () => true, limit: TAMANHO_MAXIMO + 1024 }), async (req, res) => {
+  const a = await receberArquivo(req, req.query.nome, req.body, TIPOS_FOTO, TAMANHO_MAXIMO_FOTO);
+  res.status(201).json(await guardarArquivo(req, a, 'produtos'));
 });
 
 async function obter(trx: Trx, id: string) {

@@ -796,10 +796,16 @@ try {
       // Grupos tributários: códigos conferidos nas tabelas do SPED; CSOSN exigido no Simples (empresa A), CST no regime normal
       cfopTexto = 'versão=12\n5102|Venda de mercadoria adquirida ou recebida de terceiros|01012009|\n6102|Venda de mercadoria adquirida ou recebida de terceiros (fora do estado)|01012009|\n1102|Compra para comercialização|01012009|\n';
       assert.equal((await chamar('POST', '/plataforma/tabelas-fiscais/sped/cfop/sincronizar', master)).status, 200);
-      const grupo = { nome: 'Revenda tributada', cfopInterno: '5102', cfopExterno: '6102', csosn: '102', cstPis: '01', aliquotaPis: 0.65, cstCofins: '01', aliquotaCofins: 3, cstIpi: '50', mva: 140 };
+      const grupo = { nome: 'Revenda varejo', cfopInterno: '5102', cfopExterno: '6102', csosn: '102', cstPis: '01', aliquotaPis: 0.65, cstCofins: '01', aliquotaCofins: 3, cstIpi: '50', mva: 140 };
       const listaVazia = await chamar('GET', '/grupos-tributarios', tokA);
       assert.equal(listaVazia.status, 200, JSON.stringify(listaVazia.corpo));
       assert.equal(listaVazia.corpo.usaCsosn, true, 'empresa A no Simples');
+      // Empresa nova já vem com os dois grupos de referência (CSOSN e CST preenchidos; PIS/COFINS 49; IPI 53)
+      const padrao = listaVazia.corpo.grupos.map((g: Record<string, string>) => [g.nome, g.cfopInterno, g.cfopExterno, g.csosn, g.cstIcms, g.cstPis, g.cstCofins, g.cstIpi]);
+      assert.deepEqual(padrao, [
+        ['Revenda com substituição tributária', '5405', '6404', '500', '60', '49', '49', '53'],
+        ['Revenda tributada', '5102', '6102', '102', '00', '49', '49', '53'],
+      ]);
       const semCsosn = await chamar('POST', '/grupos-tributarios', tokA, { ...grupo, csosn: '' });
       assert.equal(semCsosn.status, 400);
       assert.equal(semCsosn.corpo.campos.csosn, 'Campo obrigatório');
@@ -815,18 +821,24 @@ try {
       assert.equal(criado.corpo.aliquotaPis, 0.65);
       assert.equal(criado.corpo.mva, 140, 'MVA pode passar de 100%');
       assert.equal(criado.corpo.aliquotaIcms, 0);
-      assert.equal((await chamar('POST', '/grupos-tributarios', tokA, { ...grupo, nome: 'revenda TRIBUTADA' })).status, 409, 'nome sem repetir');
+      assert.equal((await chamar('POST', '/grupos-tributarios', tokA, { ...grupo, nome: 'revenda VAREJO' })).status, 409, 'nome sem repetir');
+      assert.equal((await chamar('POST', '/grupos-tributarios', tokA, { ...grupo, nome: 'REVENDA TRIBUTADA' })).status, 409, 'nem o de referência');
+      // IPI é opcional (só contribuinte do IPI informa)
+      const semIpi = await chamar('POST', '/grupos-tributarios', tokA, { ...grupo, nome: 'Sem IPI', cstIpi: '' });
+      assert.equal(semIpi.status, 201, JSON.stringify(semIpi.corpo));
+      assert.equal(semIpi.corpo.cstIpi, '');
+      assert.equal((await chamar('DELETE', `/grupos-tributarios/${semIpi.corpo.id}`, tokA)).status, 204);
       // CST ICMS (sem a origem) também é conferido quando informado
       assert.equal((await chamar('PUT', `/grupos-tributarios/${criado.corpo.id}`, tokA, { ...grupo, cstIcms: '99' })).corpo.campos.cstIcms, 'Código inexistente ou encerrado');
       const comCst = await chamar('PUT', `/grupos-tributarios/${criado.corpo.id}`, tokA, { ...grupo, cstIcms: '00', aliquotaIcms: 18 });
       assert.equal(comCst.status, 200, JSON.stringify(comCst.corpo));
       assert.equal(comCst.corpo.cstIcms, '00');
       // Cada empresa vê só os seus grupos
-      assert.deepEqual((await chamar('GET', '/grupos-tributarios', tokB2)).corpo.grupos, []);
+      assert.deepEqual((await chamar('GET', '/grupos-tributarios', tokB2)).corpo.grupos.map((g: { nome: string }) => g.nome), ['Revenda com substituição tributária', 'Revenda tributada'], 'só os da própria empresa');
       assert.equal((await chamar('DELETE', `/grupos-tributarios/${criado.corpo.id}`, tokB2)).status, 404);
-      assert.equal((await chamar('GET', '/grupos-tributarios', tokA)).corpo.grupos.length, 1);
+      assert.equal((await chamar('GET', '/grupos-tributarios', tokA)).corpo.grupos.length, 3);
       assert.equal((await chamar('DELETE', `/grupos-tributarios/${criado.corpo.id}`, tokA)).status, 204);
-      assert.deepEqual((await chamar('GET', '/grupos-tributarios', tokA)).corpo.grupos, []);
+      assert.equal((await chamar('GET', '/grupos-tributarios', tokA)).corpo.grupos.length, 2);
     } finally {
       fonte.close();
       Object.assign(env, urlsOriginais);

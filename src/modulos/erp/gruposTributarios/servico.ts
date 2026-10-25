@@ -8,6 +8,7 @@ import { zObrigatorio, zTexto } from '../../../core/http.js';
  * Grupos tributários da empresa: a tributação dos produtos num cadastro só (o produto escolhe o grupo).
  * Os códigos são conferidos nas tabelas do SPED (vigentes hoje, de saída). CSOSN ou CST ICMS: só o do regime
  * atual da empresa é exigido (Simples/MEI → CSOSN; excesso de sublimite e normal → CST), o outro é opcional.
+ * O IPI é opcional: só contribuinte do IPI (indústria) informa; sem ele a nota sai sem o grupo do IPI.
  */
 
 const zPercentual = (max = 100) => z.coerce.number({ error: 'Valor inválido' }).min(0, 'Não pode ser negativo').max(max, `Máximo de ${max}%`).default(0);
@@ -69,7 +70,6 @@ async function conferirCodigos(trx: Trx, d: DadosGrupo) {
     [csosn ? 'csosn' : 'cstIcms', csosn ? 'CSOSN' : 'CST ICMS'],
     ['cstPis', 'CST PIS'],
     ['cstCofins', 'CST COFINS'],
-    ['cstIpi', 'CST IPI'],
   ];
   for (const [campo] of obrigatorios) if (!d[campo]) erros[campo] = 'Campo obrigatório';
   if (d.cfopInterno && !d.cfopInterno.startsWith('5')) erros.cfopInterno ??= 'O CFOP dentro do estado começa por 5';

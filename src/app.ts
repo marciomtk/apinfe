@@ -22,6 +22,7 @@ import { municipiosRotas } from './modulos/municipios.js';
 import { certificadoRotas } from './modulos/erp/certificado/rotas.js';
 import { usuariosRotas } from './modulos/erp/usuarios/rotas.js';
 import { tabelasFiscaisErpRotas } from './modulos/erp/tabelasFiscais/rotas.js';
+import { gruposTributariosRotas } from './modulos/erp/gruposTributarios/rotas.js';
 import { arquivosRotas } from './modulos/erp/arquivos.js';
 import { logsErpRotas } from './modulos/erp/logs.js';
 import { importacoesRotas } from './modulos/erp/importacoes.js';
@@ -90,6 +91,7 @@ export function criarApp(opcoes: { rotasFiscais?: Router } = {}) {
   erp.use('/certificado', certificadoRotas);
   erp.use('/usuarios', usuariosRotas);
   erp.use('/tabelas-fiscais', tabelasFiscaisErpRotas);
+  erp.use('/grupos-tributarios', gruposTributariosRotas);
   erp.use('/contas-financeiras', contasFinanceirasRotas);
   erp.use('/formas-pagamento', formasPagamentoRotas);
   erp.use('/contas-padrao', contasPadraoRotas);

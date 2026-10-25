@@ -792,6 +792,41 @@ try {
       assert.equal((await chamar('GET', '/tabelas-fiscais/cest', tokA)).corpo.length, 5);
       assert.match((await chamar('GET', '/plataforma/tabelas-fiscais', master)).corpo.cest.erro, /layout/);
       cestSpedTexto = textoOriginal;
+
+      // Grupos tributários: códigos conferidos nas tabelas do SPED; CSOSN exigido no Simples (empresa A), CST no regime normal
+      cfopTexto = 'versão=12\n5102|Venda de mercadoria adquirida ou recebida de terceiros|01012009|\n6102|Venda de mercadoria adquirida ou recebida de terceiros (fora do estado)|01012009|\n1102|Compra para comercialização|01012009|\n';
+      assert.equal((await chamar('POST', '/plataforma/tabelas-fiscais/sped/cfop/sincronizar', master)).status, 200);
+      const grupo = { nome: 'Revenda tributada', cfopInterno: '5102', cfopExterno: '6102', csosn: '102', cstPis: '01', aliquotaPis: 0.65, cstCofins: '01', aliquotaCofins: 3, cstIpi: '50', mva: 140 };
+      const listaVazia = await chamar('GET', '/grupos-tributarios', tokA);
+      assert.equal(listaVazia.status, 200, JSON.stringify(listaVazia.corpo));
+      assert.equal(listaVazia.corpo.usaCsosn, true, 'empresa A no Simples');
+      const semCsosn = await chamar('POST', '/grupos-tributarios', tokA, { ...grupo, csosn: '' });
+      assert.equal(semCsosn.status, 400);
+      assert.equal(semCsosn.corpo.campos.csosn, 'Campo obrigatório');
+      assert.equal(semCsosn.corpo.campos.cstIcms, undefined, 'CST ICMS não é exigido no Simples');
+      const invalido = await chamar('POST', '/grupos-tributarios', tokA, { ...grupo, cfopInterno: '6102', cfopExterno: '1102', cstPis: '50', csosn: '999' });
+      assert.equal(invalido.status, 400);
+      assert.match(invalido.corpo.campos.cfopInterno, /começa por 5/);
+      assert.match(invalido.corpo.campos.cfopExterno, /começa por 6/);
+      assert.match(invalido.corpo.campos.cstPis, /não é de saída/, 'CST PIS 50 é de entrada');
+      assert.match(invalido.corpo.campos.csosn, /inexistente/);
+      const criado = await chamar('POST', '/grupos-tributarios', tokA, grupo);
+      assert.equal(criado.status, 201, JSON.stringify(criado.corpo));
+      assert.equal(criado.corpo.aliquotaPis, 0.65);
+      assert.equal(criado.corpo.mva, 140, 'MVA pode passar de 100%');
+      assert.equal(criado.corpo.aliquotaIcms, 0);
+      assert.equal((await chamar('POST', '/grupos-tributarios', tokA, { ...grupo, nome: 'revenda TRIBUTADA' })).status, 409, 'nome sem repetir');
+      // CST ICMS (sem a origem) também é conferido quando informado
+      assert.equal((await chamar('PUT', `/grupos-tributarios/${criado.corpo.id}`, tokA, { ...grupo, cstIcms: '99' })).corpo.campos.cstIcms, 'Código inexistente ou encerrado');
+      const comCst = await chamar('PUT', `/grupos-tributarios/${criado.corpo.id}`, tokA, { ...grupo, cstIcms: '00', aliquotaIcms: 18 });
+      assert.equal(comCst.status, 200, JSON.stringify(comCst.corpo));
+      assert.equal(comCst.corpo.cstIcms, '00');
+      // Cada empresa vê só os seus grupos
+      assert.deepEqual((await chamar('GET', '/grupos-tributarios', tokB2)).corpo.grupos, []);
+      assert.equal((await chamar('DELETE', `/grupos-tributarios/${criado.corpo.id}`, tokB2)).status, 404);
+      assert.equal((await chamar('GET', '/grupos-tributarios', tokA)).corpo.grupos.length, 1);
+      assert.equal((await chamar('DELETE', `/grupos-tributarios/${criado.corpo.id}`, tokA)).status, 204);
+      assert.deepEqual((await chamar('GET', '/grupos-tributarios', tokA)).corpo.grupos, []);
     } finally {
       fonte.close();
       Object.assign(env, urlsOriginais);

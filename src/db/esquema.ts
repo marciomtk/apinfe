@@ -603,6 +603,31 @@ export interface CategoriasPadraoTabela extends ColunasTenant {
 }
 
 /** Centros de custo da empresa */
+/** Percentual com valor padrão no banco (pode faltar no insert) */
+type Percentual = ColumnType<string, number | string | undefined, number | string>;
+
+/** Grupo tributário: a tributação que os produtos usam (CFOP, CST/CSOSN, PIS, COFINS, IPI e alíquotas) */
+export interface GruposTributariosTabela extends ColunasTenant {
+  nome: string;
+  cfopInterno: Generated<string>;
+  cfopExterno: Generated<string>;
+  csosn: Generated<string>;
+  cstIcms: Generated<string>;
+  aliquotaIcms: Percentual;
+  cstPis: Generated<string>;
+  aliquotaPis: Percentual;
+  cstCofins: Generated<string>;
+  aliquotaCofins: Percentual;
+  cstIpi: Generated<string>;
+  aliquotaIpi: Percentual;
+  mva: Percentual;
+  reducaoIcms: Percentual;
+  aliquotaIcmsSt: Percentual;
+  reducaoIcmsSt: Percentual;
+  aliquotaFcp: Percentual;
+  ativo: Generated<boolean>;
+}
+
 export interface CentrosCustoTabela extends ColunasTenant {
   nome: string;
   codigoCentro: Generated<string>;
@@ -764,6 +789,7 @@ export interface Banco {
   categoriasFinanceiras: CategoriasFinanceirasTabela;
   categoriasPadrao: CategoriasPadraoTabela;
   centrosCusto: CentrosCustoTabela;
+  gruposTributarios: GruposTributariosTabela;
   lancamentos: LancamentosTabela;
   lancamentoRateios: LancamentoRateiosTabela;
   lancamentoParcelas: LancamentoParcelasTabela;

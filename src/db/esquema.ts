@@ -441,7 +441,7 @@ export interface CodigosFiscaisTabela {
 }
 
 export interface TabelasFiscaisSincTabela {
-  tabela: 'ibpt' | 'cclasstrib' | 'municipios' | Exclude<TabelaCodigoFiscal, 'csosn'>;
+  tabela: 'ibpt' | 'cclasstrib' | 'municipios' | 'cest' | Exclude<TabelaCodigoFiscal, 'csosn'>;
   uf: Generated<string>;
   versao: Generated<string>;
   total: Generated<number>;
@@ -577,6 +577,15 @@ export interface MunicipiosTabela {
   codigo: number;
   nome: string;
   uf: string;
+}
+
+/** CEST do Convênio ICMS 142/18 (tabela pública); ncms = NCM/SH do convênio, só dígitos (podem ser prefixos) */
+export interface CestTabela {
+  codigo: string;
+  segmento: Generated<string>;
+  descricao: Generated<string>;
+  ncms: Generated<string[]>;
+  noSped: Generated<boolean>;
 }
 
 /** Plano de contas da empresa (árvore); dre = categoria do plano padrão */
@@ -751,6 +760,7 @@ export interface Banco {
   formasPagamento: FormasPagamentoTabela;
   estados: EstadosTabela;
   municipios: MunicipiosTabela;
+  cest: CestTabela;
   categoriasFinanceiras: CategoriasFinanceirasTabela;
   categoriasPadrao: CategoriasPadraoTabela;
   centrosCusto: CentrosCustoTabela;

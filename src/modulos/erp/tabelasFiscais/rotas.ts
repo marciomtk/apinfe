@@ -6,7 +6,7 @@ import { naoAutenticado } from '../../../core/erros.js';
 
 /**
  * /api/tabelas-fiscais — consulta (só leitura) das tabelas compartilhadas por todas as empresas:
- * IBPT por UF, cClassTrib, CFOP, CSOSN e CSTs. A atualização é feita pela plataforma (/adm → Ferramentas).
+ * IBPT por UF, cClassTrib, CFOP, CSOSN, CSTs e CEST. A atualização é feita pela plataforma (/adm → Ferramentas).
  */
 export const tabelasFiscaisErpRotas = Router();
 
@@ -94,4 +94,14 @@ tabelasFiscaisErpRotas.get('/cclasstrib', async (req, res) => {
       };
     }),
   );
+});
+
+/**
+ * GET /api/tabelas-fiscais/cest → todos os CEST (≈1.000), para o combo do produto: a tela ordena e sugere pelo NCM.
+ * ncms são os NCM/SH do convênio (só dígitos; podem ser prefixos: "3917" vale para todo NCM que começa por 3917).
+ */
+tabelasFiscaisErpRotas.get('/cest', async (req, res) => {
+  const itens = await noTenant(req, (trx) => trx.selectFrom('cest').select(['codigo', 'segmento', 'descricao', 'ncms']).orderBy('codigo').execute());
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.json(itens);
 });

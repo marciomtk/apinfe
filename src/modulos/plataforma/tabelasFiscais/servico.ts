@@ -19,6 +19,7 @@ import type { TabelasFiscaisSincTabela } from '../../../db/esquema.js';
  *   SPED       — CFOP e CSTs (ICMS, IPI, PIS, COFINS), tabelas externas da Receita Federal (sem chave);
  *                o CSOSN é fixo (não existe no SPED) e vem da migração
  *   Municípios — códigos IBGE (API de localidades do próprio IBGE)
+ *   CEST       — Convênio ICMS 142/18 (página do CONFAZ), conferido com a tabela COD_CEST do SPED Fiscal
  */
 
 export const UFS = [
@@ -81,6 +82,7 @@ export async function situacao(trx: Trx) {
     sped: TABELAS_SPED.map((d) => ({ tabela: d.tabela, nome: d.nome, ...linha(d.tabela, '') })),
     csosn: { total: Number(csosn?.n ?? 0) },
     municipios: linha('municipios', ''),
+    cest: linha('cest', ''),
   };
 }
 
@@ -546,6 +548,145 @@ export async function sincronizarMunicipios(abrir: Abrir, usuarioId: string) {
     });
   } catch (e) {
     await gravarErro(abrir, 'municipios', '', e instanceof Error ? e.message : String(e));
+    throw e;
+  }
+  return abrir(situacao);
+}
+
+/* =========================== CEST (Convênio ICMS 142/18) =========================== */
+
+const URL_CEST = 'https://www.confaz.fazenda.gov.br/legislacao/convenios/2018/CV142_18';
+
+/** Entidades HTML com nome que aparecem nos textos do CONFAZ (as numéricas são decodificadas à parte) */
+const ENTIDADES: Record<string, string> = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ordm: 'º', ordf: 'ª', deg: '°', ndash: '–', mdash: '—',
+  ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’', ccedil: 'ç', atilde: 'ã', otilde: 'õ', aacute: 'á', eacute: 'é', iacute: 'í',
+  oacute: 'ó', uacute: 'ú', acirc: 'â', ecirc: 'ê', ocirc: 'ô', agrave: 'à', uuml: 'ü',
+};
+
+/** Texto de um trecho de HTML: sem tags, com as entidades decodificadas e os espaços normalizados */
+function textoHtml(trecho: string) {
+  return trecho
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&([a-z]+);/gi, (m, n: string) => {
+      const c = ENTIDADES[n.toLowerCase()];
+      // &Ccedil; → Ç (a maiúscula vem da primeira letra do nome)
+      return c === undefined ? m : n[0] === n[0].toUpperCase() ? c.toUpperCase() : c;
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+interface LinhaCest {
+  codigo: string;
+  segmento: string;
+  descricao: string;
+  ncms: string[];
+}
+
+/**
+ * Lê os anexos do convênio (uma página com todas as tabelas ITEM | CEST | NCM/SH | DESCRIÇÃO). Na página
+ * consolidada, a redação vigente vem no estilo normal e as redações anteriores logo abaixo, em verde
+ * ("Redação original/anterior…"): estas são ignoradas. Item vigente com a descrição "REVOGADO" sai da tabela.
+ * Um CEST pode ocupar várias linhas (uma por NCM): os NCM são somados. O segmento é o subtítulo do anexo.
+ */
+export function lerConvenioCest(pagina: string) {
+  const cest = new Map<string, LinhaCest>();
+  const revogados = new Set<string>();
+  let segmento = '';
+  for (const m of pagina.matchAll(/<p[^>]*class="A6-1Subtitulo"[^>]*>([\s\S]*?)<\/p>|<tr[\s\S]*?<\/tr>/g)) {
+    if (m[1] !== undefined) {
+      segmento = textoHtml(m[1]);
+      continue;
+    }
+    const tr = m[0];
+    const celulas = [...tr.matchAll(/<td[\s\S]*?<\/td>/g)].map((c) => textoHtml(c[0]));
+    if (celulas.length < 4 || !/^\d{2}\.\d{3}\.\d{2}$/.test(celulas[1])) continue;
+    // Redação anterior (verde): só histórico
+    if (/Tabela[a-z]*verde/.test(tr)) continue;
+    const codigo = celulas[1];
+    const descricao = celulas[3].slice(0, 2000);
+    if (/^REVOGAD/i.test(descricao)) {
+      revogados.add(codigo);
+      continue;
+    }
+    const linha = cest.get(codigo) ?? { codigo, segmento: segmento.slice(0, 200), descricao, ncms: [] };
+    for (const n of celulas[2].match(/\d{4}(?:\.\d{1,2}){0,2}/g) ?? []) {
+      const digitos = n.replace(/\D/g, '');
+      if (!linha.ncms.includes(digitos)) linha.ncms.push(digitos);
+    }
+    cest.set(codigo, linha);
+  }
+  return { linhas: [...cest.values()], revogados: [...revogados].filter((c) => !cest.has(c)) };
+}
+
+/** Códigos vigentes na tabela COD_CEST do SPED Fiscal (para conferir a leitura do convênio) e a versão dela */
+async function cestDoSped() {
+  const v = (await versoesSped('SpedFiscal')).find((x) => x.tipo === 'COD_CEST');
+  if (!v) throw falhaFonte('A tabela COD_CEST não está mais no SPED Fiscal');
+  const arquivo = await baixarSped(`/wsconsulta/obterTabela.ashx?idTabela=${v.id}&versao=${encodeURIComponent(v.versao)}`);
+  const vigentes = new Set<string>();
+  for (const l of new TextDecoder('windows-1252').decode(arquivo).split(/\r\n|\r|\n/).slice(1)) {
+    const [codigo = '', , , fim = ''] = l.split('|').map((x) => x.trim());
+    if (/^\d{7}$/.test(codigo) && !fim) vigentes.add(`${codigo.slice(0, 2)}.${codigo.slice(2, 5)}.${codigo.slice(5)}`);
+  }
+  return { versao: v.versao, versaoData: /^\d{4}-\d{2}-\d{2}$/.test(v.dtVersao) ? v.dtVersao : null, vigentes };
+}
+
+/**
+ * Baixa o Convênio ICMS 142/18 do CONFAZ, confere com o COD_CEST do SPED e substitui a tabela de CEST.
+ * Se a leitura deixar de fora mais de 2% dos códigos vigentes no SPED, o layout da página mudou: falha e mantém a anterior.
+ */
+export async function sincronizarCest(abrir: Abrir, usuarioId: string) {
+  try {
+    let resp: Response;
+    try {
+      resp = await fetch(env.CEST_URL || URL_CEST, { signal: AbortSignal.timeout(TEMPO_LIMITE), headers: { 'User-Agent': 'Mozilla/5.0 (RinocodeERP)' } });
+    } catch (e) {
+      throw falhaFonte(`Não foi possível acessar o site do CONFAZ (${e instanceof Error ? e.message : e})`);
+    }
+    if (!resp.ok) throw falhaFonte(`O site do CONFAZ respondeu ${resp.status}`);
+    const { linhas } = lerConvenioCest(await resp.text());
+    if (!linhas.length) throw falhaFonte('Não foram encontrados CEST na página do Convênio ICMS 142/18 (o layout do site do CONFAZ pode ter mudado)');
+
+    const sped = await cestDoSped();
+    const lidos = new Set(linhas.map((l) => l.codigo));
+    const faltando = [...sped.vigentes].filter((c) => !lidos.has(c));
+    if (faltando.length > sped.vigentes.size * 0.02)
+      throw falhaFonte(
+        `A leitura do convênio deixou de fora ${faltando.length} CEST vigentes no SPED (ex.: ${faltando.slice(0, 3).join(', ')}): o layout do site do CONFAZ pode ter mudado`,
+      );
+
+    const registros = linhas.map((l) => ({ ...l, noSped: !sped.vigentes.has(l.codigo) }));
+    await abrir(async (trx) => {
+      // A tabela nova torna a anterior obsoleta: apaga tudo e grava de novo (mesma transação)
+      await trx.deleteFrom('cest').execute();
+      for (let i = 0; i < registros.length; i += LOTE) await trx.insertInto('cest').values(registros.slice(i, i + LOTE)).execute();
+      const sinc = {
+        versao: sped.versao ? `SPED v${sped.versao}` : '',
+        versaoData: sped.versaoData,
+        total: registros.length,
+        vigenciaFim: null,
+        sincronizadoEm: sql<Date>`now()`,
+        sincronizadoPor: usuarioId,
+        erro: '',
+        erroEm: null,
+      };
+      await trx
+        .insertInto('tabelasFiscaisSinc')
+        .values({ tabela: 'cest', uf: '', ...sinc })
+        .onConflict((oc) => oc.columns(['tabela', 'uf']).doUpdateSet(sinc))
+        .execute();
+      await registrarLog(trx, usuarioId, 'cest', 'Tabela CEST (Convênio ICMS 142/18)', {
+        total: registros.length,
+        foraDoSped: registros.filter((r) => r.noSped).map((r) => r.codigo),
+        faltandoNoConvenio: faltando,
+      });
+    });
+  } catch (e) {
+    await gravarErro(abrir, 'cest', '', e instanceof Error ? e.message : String(e));
     throw e;
   }
   return abrir(situacao);

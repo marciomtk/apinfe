@@ -583,6 +583,27 @@ try {
     const latin1 = (texto: string) => Buffer.from(texto.replace(/\n/g, '\r\n'), 'latin1');
     const { createHash } = await import('node:crypto');
     const arquivo = (versao: string, texto: () => string) => ({ versao, conteudo: () => latin1(texto()), hash: () => createHash('sha1').update(latin1(texto())).digest('hex').toUpperCase() });
+    let cestSpedTexto =
+      'versão=18 COD_CEST, DESC_CEST, DT_INI, DT_FIM\n0100100|Verificar no Convênio|01012018|\n0104200|x|01012018|\n0111000|Corrente|01012018|31122019\n0302100|x|01012018|\n1702405|x|01012018|\n';
+    // Convênio ICMS 142/18 falso, no layout da página do CONFAZ: redação vigente normal e a anterior em verde
+    const linhaCest = (item: string, cest: string, ncm: string, desc: string, verde = false) =>
+      `<tr><td><p class="A${verde ? '9-2Tabelajustificadoverde' : '7-2Tabelajustificado'}">${item}</p></td><td><p>${cest}</p></td><td><p>${ncm}</p></td><td width="456"><p>${desc}</p></td></tr>`;
+    const paginaCest = [
+      '<html><body><p class="A6-1Subtitulo">AUTOPE&Ccedil;AS</p><table><tbody><tr><td>ITEM</td><td>CEST</td><td>NCM/SH</td><td>DESCRIÇÃO</td></tr>',
+      linhaCest('1.0', '01.001.00', '3815.12.10 3815.12.90', 'Catalisadores em colmeia'),
+      '<tr><td colspan="4"><p class="A8-1Remissao">Nova redação dada ao item 42.0</p></td></tr>',
+      linhaCest('42.0', '01.042.00', '8421.32.00', 'Depuradores por conversão catalítica'),
+      linhaCest('42.0', '01.042.00', '8421.39.20', 'Depuradores (redação original)', true),
+      linhaCest('110.0', '01.110.00', '7314.50.00', 'REVOGADO'),
+      linhaCest('110.0', '01.110.00', '7314.50.00', 'Corrente de transmissão', true),
+      '</tbody></table><p class="A6-1Subtitulo">CERVEJAS, CHOPES, REFRIGERANTES, ÁGUAS E OUTRAS BEBIDAS</p><table><tbody>',
+      linhaCest('21.0', '03.021.00', '2203.00.00', 'Cerveja'),
+      '</tbody></table><p class="A6-1Subtitulo">PRODUTOS ALIMENTÍCIOS</p><table><tbody>',
+      linhaCest('23.1', '17.024.05', '0406.10.90', 'Queijo cremoso (&ldquo;cream cheese&rdquo;) &amp; similares'),
+      linhaCest('23.1', '17.024.05', '0406.90', 'Queijo cremoso (“cream cheese”)'),
+      linhaCest('99.0', '28.999.00', '-', 'Outros produtos comercializados pelo sistema porta a porta'),
+      '</tbody></table></body></html>',
+    ].join('\n');
     let cfopTexto = 'versão=10 CFOP, DESC_CFOP, DT_INI, DT_FIM\n1102|Compra para comercialização|01012009|\n5102|Venda de mercadoria adquirida ou recebida de terceiros|01012009|\n5999|Outra saída antiga|01012009|31122010\n';
     const spedArquivos: Record<string, { sistema: string; tipo: string; versao: string; conteudo: () => Buffer; hash: () => string }> = {
       144: { sistema: 'SpedPisCofins', tipo: 'SPEDPISCOFINS_CFOP', ...arquivo('10', () => cfopTexto) },
@@ -590,6 +611,7 @@ try {
       146: { sistema: 'SpedPisCofins', tipo: 'SPEDPISCOFINS_CST_COFINS', ...arquivo('1.0', () => 'versão=1.0\n01|Operação Tributável com Alíquota Básica|01012006|\n') },
       130: { sistema: 'SpedFiscal', tipo: 'SIT_TRIB_ICMS', ...arquivo('4', () => 'versão=4\n000|Nacional - Tributada integralmente|01012013|\n000|Nacional - Tributada integralmente (antiga)|01012009|31122012\n') },
       26: { sistema: 'SpedFiscal', tipo: 'SIT_TRIB_IPI', ...arquivo('1.0', () => 'versão=1.0\n00|Entrada com recuperação de crédito|01012009|\n50|Saída tributada|01012009|\n') },
+      996: { sistema: 'SpedFiscal', tipo: 'COD_CEST', ...arquivo('18', () => cestSpedTexto) },
     };
     const spedDownloads: string[] = [];
     const fonte = criarHttp((req, res) => {
@@ -622,6 +644,7 @@ try {
         const a = spedArquivos[url.searchParams.get('idTabela')!];
         return void res.writeHead(a ? 200 : 404).end(a ? a.conteudo() : '');
       }
+      if (url.pathname === '/cest') return void res.writeHead(200, { 'content-type': 'text/html;charset=utf-8' }).end(paginaCest);
       if (url.pathname === '/classtrib') {
         const csts = [
           { CST: '000', DescricaoCST: 'Tributação integral', IndIBSCBS: 1, classificacoesTributarias: [
@@ -636,10 +659,11 @@ try {
       res.writeHead(404).end();
     }).listen(0);
     await new Promise((r) => fonte.once('listening', r));
-    const urlsOriginais = { IBPT_URL: env.IBPT_URL, CCLASSTRIB_URL: env.CCLASSTRIB_URL, SPED_URL: env.SPED_URL };
+    const urlsOriginais = { IBPT_URL: env.IBPT_URL, CCLASSTRIB_URL: env.CCLASSTRIB_URL, SPED_URL: env.SPED_URL, CEST_URL: env.CEST_URL };
     env.IBPT_URL = `http://127.0.0.1:${(fonte.address() as AddressInfo).port}/ibpt`;
     env.CCLASSTRIB_URL = `http://127.0.0.1:${(fonte.address() as AddressInfo).port}/classtrib`;
     env.SPED_URL = `http://127.0.0.1:${(fonte.address() as AddressInfo).port}/sped`;
+    env.CEST_URL = `http://127.0.0.1:${(fonte.address() as AddressInfo).port}/cest`;
     try {
       const sit = await chamar('GET', '/plataforma/tabelas-fiscais', master);
       assert.equal(sit.status, 200, JSON.stringify(sit.corpo));
@@ -740,6 +764,34 @@ try {
       assert.match(hashErrado.corpo.erro, /hash/);
       spedArquivos[26].hash = original;
       assert.equal((await chamar('GET', '/tabelas-fiscais/codigos/cst_ipi', tokA)).corpo.length, 2);
+
+      // CEST: Convênio ICMS 142/18 (só a redação vigente; revogado sai; NCM de várias linhas somados), conferido com o SPED
+      assert.equal((await chamar('POST', '/plataforma/tabelas-fiscais/cest/sincronizar', operador)).status, 403, 'só master');
+      const cest = await chamar('POST', '/plataforma/tabelas-fiscais/cest/sincronizar', master);
+      assert.equal(cest.status, 200, JSON.stringify(cest.corpo));
+      assert.equal(cest.corpo.cest.total, 5);
+      assert.equal(cest.corpo.cest.versao, 'SPED v18');
+      const erpCest = await chamar('GET', '/tabelas-fiscais/cest', tokB2);
+      assert.equal(erpCest.status, 200, JSON.stringify(erpCest.corpo));
+      assert.deepEqual(erpCest.corpo.map((c: { codigo: string }) => c.codigo), ['01.001.00', '01.042.00', '03.021.00', '17.024.05', '28.999.00']);
+      const porCodigo = (c: string) => erpCest.corpo.find((x: { codigo: string }) => x.codigo === c);
+      assert.deepEqual(porCodigo('01.001.00').ncms, ['38151210', '38151290']);
+      assert.equal(porCodigo('01.001.00').segmento, 'AUTOPEÇAS', 'entidade HTML do subtítulo');
+      assert.deepEqual(porCodigo('01.042.00').ncms, ['84213200'], 'só a redação vigente (a anterior em verde fica de fora)');
+      assert.equal(porCodigo('01.042.00').descricao, 'Depuradores por conversão catalítica');
+      assert.deepEqual(porCodigo('17.024.05').ncms, ['04061090', '040690'], 'NCM das duas linhas do mesmo CEST');
+      assert.equal(porCodigo('17.024.05').descricao, 'Queijo cremoso (“cream cheese”) & similares');
+      assert.deepEqual(porCodigo('28.999.00').ncms, []);
+      assert.equal(porCodigo('03.021.00').segmento, 'CERVEJAS, CHOPES, REFRIGERANTES, ÁGUAS E OUTRAS BEBIDAS');
+      // Leitura que deixa de fora muitos CEST vigentes no SPED: layout mudou → 502 e a tabela anterior fica
+      const textoOriginal = cestSpedTexto;
+      cestSpedTexto += '0200100|x|01012018|\n0200200|x|01012018|\n';
+      const layout = await chamar('POST', '/plataforma/tabelas-fiscais/cest/sincronizar', master);
+      assert.equal(layout.status, 502);
+      assert.match(layout.corpo.erro, /deixou de fora 2 CEST/);
+      assert.equal((await chamar('GET', '/tabelas-fiscais/cest', tokA)).corpo.length, 5);
+      assert.match((await chamar('GET', '/plataforma/tabelas-fiscais', master)).corpo.cest.erro, /layout/);
+      cestSpedTexto = textoOriginal;
     } finally {
       fonte.close();
       Object.assign(env, urlsOriginais);

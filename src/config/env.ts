@@ -58,6 +58,8 @@ const esquema = z.object({
   BEIJAFLOR_URL: z.string().default(''),
   /** Só para testes: troca o endereço da lista de municípios (vazio = API de localidades do IBGE) */
   MUNICIPIOS_URL: z.string().default(''),
+  /** Só para testes: troca o endereço do Convênio ICMS 142/18 no CONFAZ (vazio = página oficial; tabela de CEST) */
+  CEST_URL: z.string().default(''),
 });
 
 const resultado = esquema.safeParse(process.env);

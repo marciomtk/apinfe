@@ -49,6 +49,15 @@ const esquema = z.object({
   CORA_URL: z.string().default(''),
   /** Endereço da API do Gemini (só para testes; vazio = oficial) */
   GEMINI_URL: z.string().default(''),
+  /** Só para testes: trocam os endereços do DuckDuckGo e do Bing na busca de imagens de produto */
+  IMAGENS_DDG_URL: z.string().default(''),
+  IMAGENS_BING_URL: z.string().default(''),
+  /** Só para testes: deixa o download de imagem acessar 127.0.0.1 (em produção a rede interna é recusada) */
+  IMAGENS_PERMITIR_LOCAL: z
+    .string()
+    .default('')
+    .transform((v) => v === 'true')
+    .or(z.boolean()),
   /** Só para testes: trocam os endereços das APIs das tabelas fiscais (vazio = endereços oficiais) */
   IBPT_URL: z.string().default(''),
   CCLASSTRIB_URL: z.string().default(''),

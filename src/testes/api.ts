@@ -1797,6 +1797,77 @@ try {
     }
   });
 
+  await passo('Fotos de produto: busca de imagens (DuckDuckGo, Bing de reserva) e download só de endereço público', async () => {
+    const { createServer: criarHttp } = await import('node:http');
+    // Buscadores e site de imagem falsos
+    let ddgFora = false;
+    const png = Buffer.from('89504e470d0a1a0a', 'hex');
+    const fonte = criarHttp((req, res) => {
+      const url = new URL(req.url!, 'http://x');
+      if (url.pathname === '/ddg/') {
+        if (ddgFora) return void res.writeHead(200, { 'content-type': 'text/html' }).end('<html>Verify you are human</html>');
+        return void res.writeHead(200, { 'content-type': 'text/html' }).end(`<script>vqd="4-123-456";</script>`);
+      }
+      if (url.pathname === '/ddg/i.js') {
+        assert.equal(url.searchParams.get('vqd'), '4-123-456');
+        assert.equal(url.searchParams.get('p'), '1', 'SafeSearch estrito');
+        assert.equal(url.searchParams.get('q'), 'coca cola lata produto');
+        const results = [
+          { image: 'https://loja.com/coca.jpg', thumbnail: 'https://tse.bing.net/coca', width: 1200, height: 1200, title: 'Coca Cola Lata 350ml', url: 'https://loja.com/p' },
+          { image: 'https://loja.com/coca.jpg', thumbnail: 'https://tse.bing.net/coca', width: 1200, height: 1200, title: 'Coca Cola Lata (repetida)', url: 'https://loja.com/p2' },
+          { image: 'https://xvideos.com/coca.jpg', title: 'Coca cola', url: 'https://x' },
+          { image: 'https://loja.com/praia.jpg', title: 'Praia ensolarada', url: 'https://turismo.com/praia' },
+        ];
+        return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ results }));
+      }
+      if (url.pathname === '/bing/images/search') {
+        const item = (murl: string, t: string) => `<a class="iusc" m="{&quot;murl&quot;:&quot;${murl}&quot;,&quot;turl&quot;:&quot;https://ts.bing.net/x&amp;pid=15&quot;,&quot;t&quot;:&quot;${t}&quot;}">`;
+        return void res.writeHead(200, { 'content-type': 'text/html' }).end(`<html>${item('https://mercado.com/pizza.jpg', 'Pizza Mussarela')}${item('https://mercado.com/pizza2.png', 'Pizza grande')}</html>`);
+      }
+      if (url.pathname === '/img/foto.png') return void res.writeHead(200, { 'content-type': 'image/png' }).end(png);
+      if (url.pathname === '/img/redireciona') return void res.writeHead(302, { location: '/img/foto.png' }).end();
+      if (url.pathname === '/img/pagina') return void res.writeHead(200, { 'content-type': 'text/html' }).end('<html/>');
+      res.writeHead(404).end();
+    }).listen(0);
+    await new Promise((r) => fonte.once('listening', r));
+    const porta = (fonte.address() as AddressInfo).port;
+    const antes = { IMAGENS_DDG_URL: env.IMAGENS_DDG_URL, IMAGENS_BING_URL: env.IMAGENS_BING_URL, IMAGENS_PERMITIR_LOCAL: env.IMAGENS_PERMITIR_LOCAL };
+    Object.assign(env, { IMAGENS_DDG_URL: `http://127.0.0.1:${porta}/ddg`, IMAGENS_BING_URL: `http://127.0.0.1:${porta}/bing` });
+    try {
+      assert.equal((await fetch(`${base}/imagens/buscar?q=coca`)).status, 401, 'só usuário logado');
+      assert.equal((await chamar('GET', '/imagens/buscar?q=a', tokA)).status, 400, 'pelo menos 2 letras');
+      // DuckDuckGo: sem repetidos, sem endereço adulto, sem resultado sem relação com o termo
+      const ddg = await chamar('GET', `/imagens/buscar?q=${encodeURIComponent('coca cola lata')}`, tokA);
+      assert.equal(ddg.status, 200, JSON.stringify(ddg.corpo));
+      assert.deepEqual(ddg.corpo.itens.map((i: { url: string }) => i.url), ['https://loja.com/coca.jpg']);
+      assert.deepEqual(ddg.corpo.itens[0], { url: 'https://loja.com/coca.jpg', miniatura: 'https://tse.bing.net/coca', largura: 1200, altura: 1200, titulo: 'Coca Cola Lata 350ml', fonte: 'duckduckgo' });
+      // DuckDuckGo bloqueado (captcha): cai no Bing
+      ddgFora = true;
+      const bing = await chamar('GET', '/imagens/buscar?q=pizza', tokA);
+      assert.equal(bing.status, 200, JSON.stringify(bing.corpo));
+      assert.deepEqual(bing.corpo.itens.map((i: { url: string; fonte: string }) => [i.url, i.fonte]), [['https://mercado.com/pizza.jpg', 'bing'], ['https://mercado.com/pizza2.png', 'bing']]);
+      assert.equal(bing.corpo.itens[0].miniatura, 'https://ts.bing.net/x&pid=15');
+      // Download: rede interna é recusada (o servidor não vira ponte para a rede local)
+      const local = await chamar('GET', `/imagens/baixar?url=${encodeURIComponent(`http://127.0.0.1:${porta}/img/foto.png`)}`, tokA);
+      assert.equal(local.status, 400);
+      assert.match(local.corpo.erro, /não permitido/);
+      assert.equal((await chamar('GET', `/imagens/baixar?url=${encodeURIComponent('file:///etc/passwd')}`, tokA)).status, 400);
+      // Liberando o local (só no teste): baixa imagem, segue redirecionamento e recusa o que não é imagem
+      Object.assign(env, { IMAGENS_PERMITIR_LOCAL: true });
+      const baixar = (caminho: string) => fetch(`${base}/imagens/baixar?url=${encodeURIComponent(`http://127.0.0.1:${porta}${caminho}`)}`, { headers: { authorization: `Bearer ${tokA}` } });
+      const img = await baixar('/img/redireciona');
+      assert.equal(img.status, 200);
+      assert.equal(img.headers.get('content-type'), 'image/png');
+      assert.deepEqual(Buffer.from(await img.arrayBuffer()), png);
+      const html = await baixar('/img/pagina');
+      assert.equal(html.status, 502);
+      assert.match((await html.json()).erro, /não devolveu uma imagem/);
+    } finally {
+      fonte.close();
+      Object.assign(env, antes);
+    }
+  });
+
   await passo('IA: chave no /adm (cifrada, nunca volta) e "Preencher com a ajuda da IA" no ERP', async () => {
     const { createServer: criarHttp } = await import('node:http');
     const pedidos: { url: string; chave: string; corpo: string }[] = [];

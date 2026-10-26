@@ -1,0 +1,111 @@
+import { z } from 'zod';
+import { sql } from 'kysely';
+import type { Trx } from '../../../db/contexto.js';
+import { conflito, naoEncontrado } from '../../../core/erros.js';
+import { zObrigatorio } from '../../../core/http.js';
+
+/*
+ * Cadastros simples do estoque: categorias de produto, marcas e unidades de medida. Em uso por algum produto,
+ * o registro não pode ser excluído (só inativado). A unidade fica no produto como o rótulo "Descrição (SIGLA)":
+ * ao editar a unidade, os produtos (e as conversões de compra deles) passam a usar o rótulo novo.
+ */
+
+export const zCategoria = z.object({ nome: zObrigatorio(60), ativo: z.boolean().default(true) });
+export const zMarca = zCategoria;
+export const zUnidade = z.object({
+  sigla: zObrigatorio(6).transform((v) => v.toUpperCase()),
+  descricao: zObrigatorio(40),
+  ativo: z.boolean().default(true),
+});
+
+export const rotuloUnidade = (u: { sigla: string; descricao: string }) => `${u.descricao} (${u.sigla})`;
+
+const usos = (n: number, oQue: string) =>
+  `Não é possível excluir: ${n === 1 ? 'há 1 produto vinculado' : `há ${n} produtos vinculados`} a ${oQue}. Inative se não quiser mais usar.`;
+
+/* ---------- Categorias e marcas (mesmo formato) ---------- */
+
+type TabelaNome = 'estoqueCategorias' | 'estoqueMarcas';
+const NOMES: Record<TabelaNome, { campo: 'categoriaId' | 'marcaId'; unico: string; registro: string }> = {
+  estoqueCategorias: { campo: 'categoriaId', unico: 'Já existe uma categoria com este nome', registro: 'esta categoria' },
+  estoqueMarcas: { campo: 'marcaId', unico: 'Já existe uma marca com este nome', registro: 'esta marca' },
+};
+
+export function listarNomes(trx: Trx, tabela: TabelaNome) {
+  return trx.selectFrom(tabela).select(['id', 'nome', 'ativo']).orderBy(sql`lower(nome)`).execute();
+}
+
+export async function salvarNome(trx: Trx, tabela: TabelaNome, id: string | null, d: z.infer<typeof zCategoria>) {
+  const repetido = await trx
+    .selectFrom(tabela)
+    .select('id')
+    .where(sql`lower(nome)`, '=', d.nome.toLowerCase())
+    .$if(!!id, (q) => q.where('id', '<>', id!))
+    .executeTakeFirst();
+  if (repetido) throw conflito(NOMES[tabela].unico, { nome: NOMES[tabela].unico });
+  const r = id
+    ? await trx.updateTable(tabela).set(d).where('id', '=', id).returning(['id', 'nome', 'ativo']).executeTakeFirst()
+    : await trx.insertInto(tabela).values(d).returning(['id', 'nome', 'ativo']).executeTakeFirstOrThrow();
+  if (!r) throw naoEncontrado();
+  return r;
+}
+
+export async function excluirNome(trx: Trx, tabela: TabelaNome, id: string) {
+  const { campo, registro } = NOMES[tabela];
+  const { n } = await trx.selectFrom('estoqueProdutos').select((eb) => eb.fn.countAll<string>().as('n')).where(campo, '=', id).executeTakeFirstOrThrow();
+  if (Number(n)) throw conflito(usos(Number(n), registro));
+  const r = await trx.deleteFrom(tabela).where('id', '=', id).executeTakeFirst();
+  if (!r.numDeletedRows) throw naoEncontrado();
+}
+
+/* ---------- Unidades de medida ---------- */
+
+export function listarUnidades(trx: Trx) {
+  return trx.selectFrom('estoqueUnidades').select(['id', 'sigla', 'descricao', 'ativo']).orderBy(sql`lower(descricao)`).execute();
+}
+
+/** Produtos que usam o rótulo na venda ou numa conversão de compra */
+async function produtosComUnidade(trx: Trx, rotulo: string) {
+  const { n } = await trx
+    .selectFrom('estoqueProdutos')
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .where((eb) => eb.or([eb('unidade', '=', rotulo), eb(sql`conversoes`, '@>', sql`jsonb_build_array(jsonb_build_object('unidadeCompra', ${rotulo}::text))`)]))
+    .executeTakeFirstOrThrow();
+  return Number(n);
+}
+
+export async function salvarUnidade(trx: Trx, id: string | null, d: z.infer<typeof zUnidade>) {
+  const repetida = await trx
+    .selectFrom('estoqueUnidades')
+    .select('id')
+    .where(sql`lower(sigla)`, '=', d.sigla.toLowerCase())
+    .$if(!!id, (q) => q.where('id', '<>', id!))
+    .executeTakeFirst();
+  if (repetida) throw conflito('Já existe uma unidade com esta sigla', { sigla: 'Já existe uma unidade com esta sigla' });
+  const antes = id ? await trx.selectFrom('estoqueUnidades').select(['sigla', 'descricao']).where('id', '=', id).executeTakeFirst() : undefined;
+  if (id && !antes) throw naoEncontrado();
+  const r = id
+    ? await trx.updateTable('estoqueUnidades').set(d).where('id', '=', id).returning(['id', 'sigla', 'descricao', 'ativo']).executeTakeFirstOrThrow()
+    : await trx.insertInto('estoqueUnidades').values(d).returning(['id', 'sigla', 'descricao', 'ativo']).executeTakeFirstOrThrow();
+  // Renomeada: os produtos passam a usar o rótulo novo (na venda e nas conversões de compra)
+  const [antigo, novo] = antes ? [rotuloUnidade(antes), rotuloUnidade(r)] : ['', ''];
+  if (antigo !== novo) {
+    await trx.updateTable('estoqueProdutos').set({ unidade: novo }).where('unidade', '=', antigo).execute();
+    await sql`
+      update estoque_produtos
+      set conversoes = (
+        select jsonb_agg(case when e->>'unidadeCompra' = ${antigo} then jsonb_set(e, '{unidadeCompra}', to_jsonb(${novo}::text)) else e end)
+        from jsonb_array_elements(conversoes) e
+      )
+      where conversoes @> jsonb_build_array(jsonb_build_object('unidadeCompra', ${antigo}::text))`.execute(trx);
+  }
+  return r;
+}
+
+export async function excluirUnidade(trx: Trx, id: string) {
+  const u = await trx.selectFrom('estoqueUnidades').select(['sigla', 'descricao']).where('id', '=', id).executeTakeFirst();
+  if (!u) throw naoEncontrado();
+  const n = await produtosComUnidade(trx, rotuloUnidade(u));
+  if (n) throw conflito(usos(n, 'esta unidade de medida'));
+  await trx.deleteFrom('estoqueUnidades').where('id', '=', id).execute();
+}

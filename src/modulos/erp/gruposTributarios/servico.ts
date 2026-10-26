@@ -123,6 +123,9 @@ export async function salvarGrupo(trx: Trx, id: string | null, d: DadosGrupo) {
 }
 
 export async function excluirGrupo(trx: Trx, id: string) {
+  // Em uso por algum produto, não sai (o produto ficaria sem a tributação)
+  const { n } = await trx.selectFrom('estoqueProdutos').select((eb) => eb.fn.countAll<string>().as('n')).where('grupoTributarioId', '=', id).executeTakeFirstOrThrow();
+  if (Number(n)) throw conflito(`Não é possível excluir: ${Number(n) === 1 ? 'há 1 produto' : `há ${n} produtos`} com este grupo tributário. Troque o grupo deles ou inative este grupo.`);
   const r = await trx.deleteFrom('gruposTributarios').where('id', '=', id).executeTakeFirst();
   if (!r.numDeletedRows) throw naoEncontrado('Grupo tributário não encontrado');
 }

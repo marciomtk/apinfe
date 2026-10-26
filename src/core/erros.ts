@@ -59,5 +59,9 @@ const UNICOS: Record<string, { mensagem: string; campo?: string }> = {
   contas_financeiras_nome_uk: { mensagem: 'Já existe uma conta financeira com este nome', campo: 'nome' },
   formas_pagamento_nome_uk: { mensagem: 'Já existe uma forma de pagamento com este nome', campo: 'nome' },
   categorias_financeiras_nome_uk: { mensagem: 'Já existe uma categoria com esta descrição neste nível', campo: 'nome' },
+  estoque_categorias_nome_uk: { mensagem: 'Já existe uma categoria com este nome', campo: 'nome' },
+  estoque_marcas_nome_uk: { mensagem: 'Já existe uma marca com este nome', campo: 'nome' },
+  estoque_unidades_sigla_uk: { mensagem: 'Já existe uma unidade com esta sigla', campo: 'sigla' },
+  estoque_variacoes_descricao_uk: { mensagem: 'Já existe uma variação com esta descrição', campo: 'descricao' },
   centros_custo_nome_uk: { mensagem: 'Já existe um centro de custo com este nome', campo: 'nome' },
 };

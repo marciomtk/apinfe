@@ -1,0 +1,113 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { noTenant, validar, zUuid } from '../../../core/http.js';
+import { excluirNome, excluirUnidade, listarNomes, listarUnidades, salvarNome, salvarUnidade, zCategoria, zUnidade } from './cadastros.js';
+import { excluirVariacao, listarVariacoes, salvarVariacao, zVariacao } from './variacoes.js';
+import { atualizarParcial, atualizarSaldos, definirAtivo, excluirProdutos, listarProdutos, salvarProduto, zProduto, zProdutoParcial, zSaldos } from './produtos.js';
+
+const zIds = z.object({ ids: z.array(zUuid).min(1, 'Informe os produtos').max(1000) });
+
+/** /api/estoque — categorias, marcas, unidades de medida e variações (cadastros que os produtos usam) */
+export const estoqueRotas = Router();
+
+for (const [caminho, tabela] of [
+  ['categorias', 'estoqueCategorias'],
+  ['marcas', 'estoqueMarcas'],
+] as const) {
+  estoqueRotas.get(`/${caminho}`, async (req, res) => {
+    res.json(await noTenant(req, (trx) => listarNomes(trx, tabela)));
+  });
+  estoqueRotas.post(`/${caminho}`, async (req, res) => {
+    const d = validar(zCategoria, req.body);
+    res.status(201).json(await noTenant(req, (trx) => salvarNome(trx, tabela, null, d)));
+  });
+  estoqueRotas.put(`/${caminho}/:id`, async (req, res) => {
+    const id = validar(zUuid, req.params.id);
+    const d = validar(zCategoria, req.body);
+    res.json(await noTenant(req, (trx) => salvarNome(trx, tabela, id, d)));
+  });
+  estoqueRotas.delete(`/${caminho}/:id`, async (req, res) => {
+    const id = validar(zUuid, req.params.id);
+    await noTenant(req, (trx) => excluirNome(trx, tabela, id));
+    res.sendStatus(204);
+  });
+}
+
+estoqueRotas.get('/unidades', async (req, res) => {
+  res.json(await noTenant(req, listarUnidades));
+});
+estoqueRotas.post('/unidades', async (req, res) => {
+  const d = validar(zUnidade, req.body);
+  res.status(201).json(await noTenant(req, (trx) => salvarUnidade(trx, null, d)));
+});
+estoqueRotas.put('/unidades/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  const d = validar(zUnidade, req.body);
+  res.json(await noTenant(req, (trx) => salvarUnidade(trx, id, d)));
+});
+estoqueRotas.delete('/unidades/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  await noTenant(req, (trx) => excluirUnidade(trx, id));
+  res.sendStatus(204);
+});
+
+estoqueRotas.get('/variacoes', async (req, res) => {
+  res.json(await noTenant(req, listarVariacoes));
+});
+estoqueRotas.post('/variacoes', async (req, res) => {
+  const d = validar(zVariacao, req.body);
+  res.status(201).json(await noTenant(req, (trx) => salvarVariacao(trx, null, d)));
+});
+estoqueRotas.put('/variacoes/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  const d = validar(zVariacao, req.body);
+  res.json(await noTenant(req, (trx) => salvarVariacao(trx, id, d)));
+});
+estoqueRotas.delete('/variacoes/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  await noTenant(req, (trx) => excluirVariacao(trx, id));
+  res.sendStatus(204);
+});
+
+/** /api/produtos — produtos da empresa */
+export const produtosRotas = Router();
+
+produtosRotas.get('/', async (req, res) => {
+  res.json(await noTenant(req, (trx) => listarProdutos(trx)));
+});
+
+// Cadastro e edição devolvem o produto e as variações dele (produtos filhos)
+produtosRotas.post('/', async (req, res) => {
+  const d = validar(zProduto, req.body);
+  res.status(201).json(await noTenant(req, (trx) => salvarProduto(trx, null, d)));
+});
+
+// Saldo e custos das compras: [{ id, estoque (+/-), custoMedio?, custoUltimaCompra? }]
+produtosRotas.post('/saldos', async (req, res) => {
+  const itens = validar(zSaldos, req.body);
+  res.json(await noTenant(req, (trx) => atualizarSaldos(trx, itens)));
+});
+
+produtosRotas.post('/ativo', async (req, res) => {
+  const { ids, ativo } = validar(zIds.extend({ ativo: z.boolean() }), req.body);
+  await noTenant(req, (trx) => definirAtivo(trx, ids, ativo));
+  res.sendStatus(204);
+});
+
+// Exclusão em lote: devolve os ids removidos (com as variações)
+produtosRotas.post('/excluir', async (req, res) => {
+  const { ids } = validar(zIds, req.body);
+  res.json({ removidos: await noTenant(req, (trx) => excluirProdutos(trx, ids)) });
+});
+
+produtosRotas.put('/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  const d = validar(zProduto, req.body);
+  res.json(await noTenant(req, (trx) => salvarProduto(trx, id, d)));
+});
+
+produtosRotas.patch('/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  const d = validar(zProdutoParcial, req.body);
+  res.json(await noTenant(req, (trx) => atualizarParcial(trx, id, d)));
+});

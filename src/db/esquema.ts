@@ -763,6 +763,85 @@ export interface AgendamentosRelatorioEnviosTabela extends ColunasTenant {
   mensagem: Generated<string>;
 }
 
+/* ---------- Estoque: cadastros e produtos ---------- */
+
+export interface EstoqueCategoriasTabela extends ColunasTenant {
+  nome: string;
+  ativo: Generated<boolean>;
+}
+
+export interface EstoqueUnidadesTabela extends ColunasTenant {
+  sigla: string;
+  descricao: string;
+  ativo: Generated<boolean>;
+}
+
+export interface EstoqueMarcasTabela extends ColunasTenant {
+  nome: string;
+  ativo: Generated<boolean>;
+}
+
+/** Variação da empresa (Tamanho, Cor, Tamanho pizza…); tipo pizza: rateia sabores e prefixo dos sabores */
+export interface EstoqueVariacoesTabela extends ColunasTenant {
+  descricao: string;
+  rateiaSabores: Generated<boolean>;
+  prefixo: Generated<string>;
+}
+
+export interface EstoqueVariacaoOpcoesTabela extends ColunasTenant {
+  variacaoId: string;
+  nome: string;
+  ordem: Generated<number>;
+  qtdSabores: Generated<number>;
+}
+
+type DecimalNulo = ColumnType<string | null, number | string | null | undefined, number | string | null>;
+type Json<T> = ColumnType<T, string | undefined, string>;
+
+export interface EstoqueProdutosTabela extends ColunasTenant {
+  nome: string;
+  formato: Generated<'simples' | 'variacao' | 'kit' | 'materia-prima' | 'uso-consumo'>;
+  valor: Percentual;
+  estoque: Percentual;
+  ativo: Generated<boolean>;
+  ean: Generated<string>;
+  unidade: Generated<string>;
+  categoriaId: string | null;
+  marcaId: string | null;
+  centroId: string | null;
+  custoMedio: DecimalNulo;
+  custoUltimaCompra: DecimalNulo;
+  custoAtual: DecimalNulo;
+  metodoPreco: 'markup' | 'margem' | 'manual' | null;
+  markup: DecimalNulo;
+  margemDesejada: DecimalNulo;
+  despesasVenda: DecimalNulo;
+  controlaEstoque: Generated<boolean>;
+  fichaTecnica: ColumnType<unknown | null, string | null | undefined, string | null>;
+  ncm: Generated<string>;
+  cest: Generated<string>;
+  cclasstrib: Generated<string>;
+  grupoTributarioId: string | null;
+  fotos: Json<unknown[]>;
+  descricao: Generated<string>;
+  conversaoAtiva: Generated<boolean>;
+  conversoes: Json<unknown[]>;
+  paiId: string | null;
+  opcao1Id: string | null;
+  opcao2Id: string | null;
+}
+
+export interface EstoqueProdutoVariacoesTabela extends ColunasTenant {
+  produtoId: string;
+  posicao: number;
+  variacaoId: string;
+}
+
+export interface EstoqueProdutoOpcoesTabela extends ColunasTenant {
+  produtoId: string;
+  opcaoId: string;
+}
+
 export interface Banco {
   tenants: TenantsTabela;
   produtos: ProdutosTabela;
@@ -792,6 +871,14 @@ export interface Banco {
   categoriasPadrao: CategoriasPadraoTabela;
   centrosCusto: CentrosCustoTabela;
   gruposTributarios: GruposTributariosTabela;
+  estoqueCategorias: EstoqueCategoriasTabela;
+  estoqueUnidades: EstoqueUnidadesTabela;
+  estoqueMarcas: EstoqueMarcasTabela;
+  estoqueVariacoes: EstoqueVariacoesTabela;
+  estoqueVariacaoOpcoes: EstoqueVariacaoOpcoesTabela;
+  estoqueProdutos: EstoqueProdutosTabela;
+  estoqueProdutoVariacoes: EstoqueProdutoVariacoesTabela;
+  estoqueProdutoOpcoes: EstoqueProdutoOpcoesTabela;
   lancamentos: LancamentosTabela;
   lancamentoRateios: LancamentoRateiosTabela;
   lancamentoParcelas: LancamentoParcelasTabela;

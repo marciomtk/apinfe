@@ -874,38 +874,40 @@ try {
     // Produto simples
     const simples = await chamar('POST', '/produtos', tokA, { nome: 'COCA LATA', valor: 6.5, categoriaId: revenda, unidade: 'Unidade (UN)', estoque: 10, custoAtual: 3, metodoPreco: 'markup', markup: 116.67, descricao: '<p onclick="x()">Gelada <script>x</script></p>' });
     assert.equal(simples.status, 201, JSON.stringify(simples.corpo));
-    const coca = simples.corpo[0];
+    const coca = simples.corpo;
     assert.equal(coca.estoque, 10, 'saldo inicial');
     assert.equal(coca.descricao, '<p>Gelada </p>', 'descrição limpa');
     assert.ok(Number.isInteger(coca.codigo) && coca.codigo > 0, 'código sequencial da empresa');
 
-    // Com variação: só 38 e 39 do Tamanho × Azul e Preto → 4 filhos
+    // Com variação: só 38 e 39 do Tamanho × Azul e Preto → grade com 4 linhas
     const combinacoes = [['38', 'Azul'], ['38', 'Preto'], ['39', 'Azul'], ['39', 'Preto']].map(([t, c], i) => ({ combinacao: [op(tam, t), op(cor, c)], ean: `789000000000${i}`, valor: 199.9, estoque: i }));
     const corpoTenis = {
-      nome: 'TENIS', formato: 'variacao', valor: 199.9, categoriaId: revenda, ncm: '64029990', unidade: 'Par (PR)',
+      nome: 'TENIS', formato: 'variacao', valor: 199.9, categoriaId: revenda, ncm: '64029990', unidade: 'Par (PR)', estoque: 50,
       variacoes: [{ variacaoId: tam.id, opcoes: [op(tam, '38'), op(tam, '39')] }, { variacaoId: cor.id, opcoes: [op(cor, 'Azul'), op(cor, 'Preto')] }],
-      filhos: combinacoes,
+      grade: combinacoes,
     };
-    const faltaFilho = await chamar('POST', '/produtos', tokA, { ...corpoTenis, filhos: combinacoes.slice(1) });
-    assert.equal(faltaFilho.status, 400, 'toda combinação precisa da linha');
+    const faltaLinha = await chamar('POST', '/produtos', tokA, { ...corpoTenis, grade: combinacoes.slice(1) });
+    assert.equal(faltaLinha.status, 400, 'toda combinação precisa da linha');
     const tenis = await chamar('POST', '/produtos', tokA, corpoTenis);
     assert.equal(tenis.status, 201, JSON.stringify(tenis.corpo));
-    type P = { id: string; codigo: number; nome: string; ean?: string; paiId?: string; combinacao?: string[]; estoque: number; ncm?: string; unidade?: string; variacoes?: { variacaoId: string; opcoes: string[] }[] };
-    const pai = (tenis.corpo as P[]).find((p) => !p.paiId)!;
-    const filhos = (tenis.corpo as P[]).filter((p) => p.paiId === pai.id);
-    assert.equal(filhos.length, 4);
+    type Item = { id: string; combinacao: string[]; ean?: string; valor: number; estoque: number; ativo: boolean; custoMedio?: number };
+    type P = { id: string; codigo: number; nome: string; estoque: number; unidade?: string; variacoes?: { variacaoId: string; opcoes: string[] }[]; grade?: Item[] };
+    const pai = tenis.corpo as P;
+    assert.equal(pai.codigo, coca.codigo + 1, 'a grade não consome a sequência dos produtos');
+    assert.equal(pai.estoque, 0, 'produto com variação não tem saldo próprio');
     assert.deepEqual(pai.variacoes, corpoTenis.variacoes);
-    const azul38 = filhos.find((f) => f.ean === '7890000000000')!;
-    assert.equal(new Set([pai, ...filhos].map((p) => p.codigo)).size, 5, 'cada variação com o seu código');
-    assert.equal(azul38.nome, 'TENIS 38-Azul');
+    assert.equal(pai.grade!.length, 4);
+    assert.deepEqual(pai.grade!.map((g) => g.ean), ['7890000000000', '7890000000001', '7890000000002', '7890000000003'], 'na ordem das opções');
+    const azul38 = pai.grade![0];
     assert.deepEqual(azul38.combinacao, [op(tam, '38'), op(cor, 'Azul')]);
-    assert.equal(azul38.ncm, '64029990', 'filho herda os dados fiscais do pai');
-    assert.equal(filhos.find((f) => f.ean === '7890000000003')!.estoque, 3, 'saldo inicial da variação');
+    assert.equal(pai.grade![3].estoque, 3, 'saldo inicial da variação');
+    const outro = (await chamar('POST', '/produtos', tokA, { nome: 'BONÉ', valor: 30 })).corpo as P;
+    assert.equal(outro.codigo, pai.codigo + 1);
 
     // Opção e variação em uso não podem ser excluídas
     const semO38 = await chamar('PUT', `/estoque/variacoes/${tam.id}`, tokA, { descricao: 'Tamanho', opcoes: tam.opcoes.filter((o: { nome: string }) => o.nome !== '38') });
     assert.equal(semO38.status, 409);
-    assert.match(semO38.corpo.erro, /A opção "38" está em uso em 3 produtos/);
+    assert.match(semO38.corpo.erro, /A opção "38" está em uso em 1 produto/);
     assert.equal((await chamar('DELETE', `/estoque/variacoes/${cor.id}`, tokA)).status, 409);
     // Opção sem uso sai; reordenar e renomear (trocando nomes) funciona
     const reord = await chamar('PUT', `/estoque/variacoes/${tam.id}`, tokA, {
@@ -921,32 +923,38 @@ try {
     // Renomear a unidade atualiza o produto
     assert.equal((await chamar('PUT', `/estoque/unidades/${un.id}`, tokA, { sigla: 'UND', descricao: 'Unidade' })).status, 200);
 
-    // Tira o Preto: as variações Preto saem; o 39 Azul continua o mesmo produto
+    // Saldo na grade (entrada direto na variação) e custos
+    const naGrade = await chamar('POST', '/produtos/saldos', tokA, [{ id: pai.id, gradeId: azul38.id, estoque: 5, custoMedio: 80 }]);
+    assert.equal(naGrade.status, 200, JSON.stringify(naGrade.corpo));
+    const linha38 = (naGrade.corpo[0].grade as Item[]).find((g) => g.id === azul38.id)!;
+    assert.deepEqual([linha38.estoque, linha38.custoMedio], [5, 80]);
+    assert.equal((await chamar('POST', '/produtos/saldos', tokA, [{ id: pai.id, estoque: 1 }])).status, 400, 'sem variação, não há onde lançar');
+
+    // Tira o Preto: as linhas Preto saem; a 38 Azul continua a mesma (com o saldo)
     const soAzul = await chamar('PUT', `/produtos/${pai.id}`, tokA, {
       ...corpoTenis,
       variacoes: [corpoTenis.variacoes[0], { variacaoId: cor.id, opcoes: [op(cor, 'Azul')] }],
-      filhos: combinacoes.filter((_, i) => i % 2 === 0).map((f) => ({ ...f, valor: 210 })),
+      grade: combinacoes.filter((_, i) => i % 2 === 0).map((f) => ({ ...f, valor: 210 })),
     });
     assert.equal(soAzul.status, 200, JSON.stringify(soAzul.corpo));
-    const filhos2 = (soAzul.corpo as (P & { valor: number })[]).filter((p) => p.paiId);
-    assert.deepEqual(filhos2.map((f) => f.ean).sort(), ['7890000000000', '7890000000002']);
-    assert.ok(filhos2.some((f) => f.id === azul38.id) && filhos2.every((f) => f.valor === 210));
-    assert.equal(filhos2.find((f) => f.id === azul38.id)!.estoque, 0, 'saldo não muda pelo cadastro');
+    const grade2 = (soAzul.corpo as P).grade!;
+    assert.deepEqual(grade2.map((g) => g.ean).sort(), ['7890000000000', '7890000000002']);
+    assert.ok(grade2.every((g) => g.valor === 210));
+    assert.equal(grade2.find((g) => g.id === azul38.id)!.estoque, 5, 'a linha que ficou é a mesma, com o saldo (o cadastro não muda o saldo)');
     // Agora o Preto não é mais usado por nenhum produto: pode sair da variação
     assert.equal((await chamar('PUT', `/estoque/variacoes/${cor.id}`, tokA, { descricao: 'Cor', opcoes: [{ id: op(cor, 'Azul'), nome: 'Azul' }] })).status, 200);
 
-    // Saldos e custos (compras, movimentações e vendas)
+    // Saldos e custos do produto simples (compras, movimentações e vendas)
     const saldos = await chamar('POST', '/produtos/saldos', tokA, [{ id: coca.id, estoque: -2.5, custoMedio: 3.1, custoUltimaCompra: 3.2 }, { id: coca.id, estoque: 1 }]);
     assert.equal(saldos.status, 200, JSON.stringify(saldos.corpo));
     assert.deepEqual([saldos.corpo[0].estoque, saldos.corpo[0].custoMedio, saldos.corpo[0].custoUltimaCompra], [8.5, 3.1, 3.2]);
-    // Edição parcial (variação aberta sozinha)
-    const parcial = await chamar('PATCH', `/produtos/${azul38.id}`, tokA, { nome: 'TENIS AZUL 38', valor: 220 });
-    assert.equal(parcial.corpo.nome, 'TENIS AZUL 38');
-    assert.equal(parcial.corpo.paiId, pai.id);
+    // Edição parcial (conversão de unidade criada na compra)
+    const parcial = await chamar('PATCH', `/produtos/${coca.id}`, tokA, { conversaoAtiva: true, conversoes: [{ id: 'c1', unidadeCompra: 'Caixa (CX)', fator: 12 }] });
+    assert.equal(parcial.corpo.conversoes[0].fator, 12);
 
     // Lista: cada empresa vê só os seus
     const lista = (await chamar('GET', '/produtos', tokA)).corpo as P[];
-    assert.equal(lista.length, 4);
+    assert.equal(lista.length, 3, 'a grade fica dentro do produto');
     assert.equal(lista.find((p) => p.id === coca.id)!.unidade, 'Unidade (UND)', 'unidade renomeada no produto');
     assert.deepEqual((await chamar('GET', '/produtos', tokB)).corpo, []);
     assert.equal((await chamar('PUT', `/produtos/${coca.id}`, tokB, { nome: 'x' })).status, 404);
@@ -954,10 +962,10 @@ try {
     // Inativar e excluir (o produto com variação leva as variações)
     assert.equal((await chamar('POST', '/produtos/ativo', tokA, { ids: [coca.id], ativo: false })).status, 204);
     const excl = await chamar('POST', '/produtos/excluir', tokA, { ids: [pai.id] });
-    assert.equal(excl.corpo.removidos.length, 3);
+    assert.deepEqual(excl.corpo.removidos, [pai.id]);
     assert.equal((await chamar('DELETE', `/estoque/variacoes/${cor.id}`, tokA)).status, 204, 'sem uso, a variação pode ser excluída');
     const restantes = (await chamar('GET', '/produtos', tokA)).corpo as (P & { ativo: boolean })[];
-    assert.deepEqual(restantes.map((p) => [p.nome, p.ativo]), [['COCA LATA', false]]);
+    assert.deepEqual(restantes.map((p) => [p.nome, p.ativo]), [['BONÉ', true], ['COCA LATA', false]]);
   });
 
   await passo('ERP: usuários e perfis de acesso (só administrador; limite do plano; sempre um administrador)', async () => {

@@ -5,12 +5,16 @@
 --   estoque_categorias, estoque_unidades, estoque_marcas — listas simples (nome/sigla + ativo)
 --   estoque_variacoes + estoque_variacao_opcoes — a variação é um cadastro da empresa (ex.: "Tamanho" com
 --     34, 35, 36…; "Tamanho pizza" com Pequena, Média, Grande). O produto escolhe até 2 variações e, de cada
---     uma, só as opções que ele tem; cada combinação vira um produto filho (vendável, com saldo próprio).
+--     uma, só as opções que ele tem; cada combinação é uma linha da grade do produto (estoque_produto_grade).
 --     Tipo pizza (rateia_sabores): a opção diz quantos sabores cabem (Grande = 2, meio a meio) e o prefixo
 --     do nome diz quais produtos são os sabores ("Pizza …").
 --   estoque_produtos — o produto. O que é estrutura do próprio produto e não é buscado (ficha técnica,
 --     fotos, conversões de unidade na compra) fica em jsonb. O código do produto é o `codigo` sequencial da
 --     empresa (gerado pelo banco, como nos outros cadastros): não há SKU digitado.
+--   estoque_produto_grade — as combinações do produto com variação (CAMISA × P, CAMISA × M), com o que é
+--     de cada uma: EAN, preço, custos e saldo. O produto com variação não tem saldo próprio: o estoque vive
+--     na grade (o total do produto é a soma) e a entrada/saída vai direto na linha da grade. A grade não usa
+--     a sequência de códigos dos produtos: a variação é o produto + as opções ("CAMISA TAL - P").
 --
 -- Exclusão bloqueada: categoria, unidade, marca, variação e opção em uso não podem ser excluídas (as FKs
 -- são restrict e a API confere antes, para dar a mensagem certa). A unidade fica gravada no produto como o
@@ -143,13 +147,8 @@ create table estoque_produtos (
   -- Conversão de unidade na compra (por fornecedor)
   conversao_ativa       boolean not null default false,
   conversoes            jsonb not null default '[]',
-  -- Variação (produto filho): o produto com variação e a opção de cada variação dele
-  pai_id                uuid references estoque_produtos (id) on delete cascade,
-  opcao1_id             uuid references estoque_variacao_opcoes (id) on delete restrict,
-  opcao2_id             uuid references estoque_variacao_opcoes (id) on delete restrict,
   unique (tenant_id, codigo)
 );
-create index estoque_produtos_pai_idx on estoque_produtos (pai_id) where pai_id is not null;
 select registrar_tabela_tenant('estoque_produtos');
 
 -- Produto com variação: as (até 2) variações escolhidas, na ordem
@@ -185,6 +184,32 @@ create table estoque_produto_opcoes (
   unique (produto_id, opcao_id)
 );
 select registrar_tabela_tenant('estoque_produto_opcoes');
+
+-- Grade do produto com variação: uma linha por combinação das opções escolhidas
+create table estoque_produto_grade (
+  id                    uuid primary key default gen_random_uuid(),
+  tenant_id             uuid not null references tenants (id) on delete cascade,
+  codigo                bigint not null,
+  criado_em             timestamptz not null default now(),
+  atualizado_em         timestamptz not null default now(),
+  criado_por            uuid,
+  atualizado_por        uuid,
+  produto_id            uuid not null references estoque_produtos (id) on delete cascade,
+  -- Opção da 1ª e (se houver) da 2ª variação do produto
+  opcao1_id             uuid not null references estoque_variacao_opcoes (id) on delete restrict,
+  opcao2_id             uuid references estoque_variacao_opcoes (id) on delete restrict,
+  ean                   text not null default '',
+  valor                 numeric(14, 2) not null default 0,
+  estoque               numeric(14, 3) not null default 0,
+  custo_medio           numeric(14, 4),
+  custo_ultima_compra   numeric(14, 4),
+  ativo                 boolean not null default true,
+  unique (tenant_id, codigo)
+);
+create unique index estoque_produto_grade_combinacao_uk
+  on estoque_produto_grade (produto_id, opcao1_id, coalesce(opcao2_id, '00000000-0000-0000-0000-000000000000'::uuid));
+-- Sequência própria (o nome da tabela): não consome os códigos dos produtos
+select registrar_tabela_tenant('estoque_produto_grade');
 
 -- ---------- Cadastros que a empresa já recebe ----------
 -- Categorias = tipos de item do SPED (como no original) e as unidades mais usadas. Só cria o que falta.

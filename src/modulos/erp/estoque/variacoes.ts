@@ -54,12 +54,17 @@ async function obter(trx: Trx, id: string) {
   return v;
 }
 
-/** Produtos (com variação e variações deles) que usam a opção */
+/** Produtos que usam a opção (escolhida no produto ou numa linha da grade) */
 async function usosDaOpcao(trx: Trx, opcaoId: string) {
   const { n } = await trx
     .selectFrom('estoqueProdutos')
     .select((eb) => eb.fn.countAll<string>().as('n'))
-    .where((eb) => eb.or([eb('opcao1Id', '=', opcaoId), eb('opcao2Id', '=', opcaoId), eb('id', 'in', eb.selectFrom('estoqueProdutoOpcoes').select('produtoId').where('opcaoId', '=', opcaoId))]))
+    .where((eb) =>
+      eb.or([
+        eb('id', 'in', eb.selectFrom('estoqueProdutoOpcoes').select('produtoId').where('opcaoId', '=', opcaoId)),
+        eb('id', 'in', eb.selectFrom('estoqueProdutoGrade').select('produtoId').where((g) => g.or([g('opcao1Id', '=', opcaoId), g('opcao2Id', '=', opcaoId)]))),
+      ]),
+    )
     .executeTakeFirstOrThrow();
   return Number(n);
 }

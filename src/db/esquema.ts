@@ -826,9 +826,19 @@ export interface EstoqueProdutosTabela extends ColunasTenant {
   descricao: Generated<string>;
   conversaoAtiva: Generated<boolean>;
   conversoes: Json<unknown[]>;
-  paiId: string | null;
-  opcao1Id: string | null;
+}
+
+/** Grade do produto com variação: uma linha por combinação (EAN, preço, custos e saldo de cada uma) */
+export interface EstoqueProdutoGradeTabela extends ColunasTenant {
+  produtoId: string;
+  opcao1Id: string;
   opcao2Id: string | null;
+  ean: Generated<string>;
+  valor: Percentual;
+  estoque: Percentual;
+  custoMedio: DecimalNulo;
+  custoUltimaCompra: DecimalNulo;
+  ativo: Generated<boolean>;
 }
 
 export interface EstoqueProdutoVariacoesTabela extends ColunasTenant {
@@ -879,6 +889,7 @@ export interface Banco {
   estoqueProdutos: EstoqueProdutosTabela;
   estoqueProdutoVariacoes: EstoqueProdutoVariacoesTabela;
   estoqueProdutoOpcoes: EstoqueProdutoOpcoesTabela;
+  estoqueProdutoGrade: EstoqueProdutoGradeTabela;
   lancamentos: LancamentosTabela;
   lancamentoRateios: LancamentoRateiosTabela;
   lancamentoParcelas: LancamentoParcelasTabela;

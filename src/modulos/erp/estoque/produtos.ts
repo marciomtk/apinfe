@@ -8,12 +8,13 @@ import { limparHtml } from '../../../core/ia.js';
 /*
  * Produtos da empresa. O cadastro grava tudo do produto, menos o saldo e os custos das compras (custo médio e
  * custo da última compra), que mudam por /produtos/saldos (compras, movimentações e vendas, ainda no front).
- * O código do produto é o sequencial da empresa (gerado pelo banco); cada variação tem o seu.
+ * O código do produto é o sequencial da empresa (gerado pelo banco).
  *
  * Produto com variação: escolhe até 2 variações da empresa e, de cada uma, as opções que tem. Cada combinação
- * (ex.: AZUL × 38) é um produto filho, vendável e com saldo próprio; o front manda a linha de cada combinação
- * (EAN, valor e o saldo inicial das novas) e a API cria, atualiza ou remove os filhos. Os filhos herdam do
- * pai a unidade, a categoria e os dados fiscais. Um produto já cadastrado pode virar a variação (vínculo).
+ * (ex.: CAMISA × P) é uma linha da grade do produto, com EAN, preço, custos e saldo próprios. O produto com
+ * variação não tem saldo: o estoque vive na grade (o total é a soma) e entra/sai direto na linha da grade.
+ * O front manda a linha de cada combinação (EAN, valor, situação e o saldo inicial das novas) e a API cria,
+ * atualiza ou remove as linhas; a grade não usa a sequência de códigos dos produtos.
  */
 
 const zUuidNulo = z.preprocess((v) => (v === '' || v === undefined ? null : v), zUuid.nullable());
@@ -29,15 +30,14 @@ const zConversao = z.object({
 });
 const zFicha = z.object({ nos: z.array(z.unknown()).max(500), rendimento: z.coerce.number().positive() }).passthrough();
 
-const zFilho = z.object({
+const zItemGrade = z.object({
   /** Opções da combinação, na ordem das variações do produto */
   combinacao: z.array(zUuid).min(1).max(2),
   ean: zTexto(14),
   valor: zValor,
-  /** Saldo inicial (só na variação nova) */
+  ativo: z.boolean().default(true),
+  /** Saldo inicial (só na linha nova; depois muda pelas movimentações) */
   estoque: z.coerce.number().default(0),
-  /** Produto já cadastrado que passa a ser esta variação */
-  vinculoId: zUuidNulo.optional(),
 });
 
 export const zProduto = z.object({
@@ -68,17 +68,19 @@ export const zProduto = z.object({
   /** Saldo inicial (só no cadastro; depois muda pelas movimentações) */
   estoque: z.coerce.number().default(0),
   variacoes: z.array(z.object({ variacaoId: zUuid, opcoes: z.array(zUuid).min(1, 'Escolha ao menos uma opção') })).max(2, 'Máximo de 2 variações').default([]),
-  filhos: z.array(zFilho).max(400, 'Máximo de 400 variações').default([]),
+  grade: z.array(zItemGrade).max(400, 'Máximo de 400 variações').default([]),
 });
 export type DadosProduto = z.infer<typeof zProduto>;
 
-/** Edição parcial (variação aberta sozinha, conversão de unidade criada na compra) */
+/** Edição parcial (conversão de unidade criada na compra) */
 export const zProdutoParcial = zProduto.pick({ nome: true, valor: true, ean: true, centroId: true, conversaoAtiva: true, conversoes: true }).partial();
 
 export const zSaldos = z
   .array(
     z.object({
       id: zUuid,
+      /** Linha da grade (produto com variação): o saldo e os custos são dela */
+      gradeId: zUuid.optional(),
       /** Quanto entra (+) ou sai (-) do saldo */
       estoque: z.coerce.number().default(0),
       custoMedio: z.coerce.number().min(0).optional(),
@@ -92,17 +94,33 @@ export const zSaldos = z
 const COLUNAS = [
   'id', 'codigo', 'nome', 'formato', 'valor', 'estoque', 'ativo', 'criadoEm', 'ean', 'unidade', 'categoriaId', 'marcaId', 'centroId',
   'custoMedio', 'custoUltimaCompra', 'custoAtual', 'metodoPreco', 'markup', 'margemDesejada', 'despesasVenda', 'controlaEstoque',
-  'fichaTecnica', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'fotos', 'descricao', 'conversaoAtiva', 'conversoes', 'paiId',
-  'opcao1Id', 'opcao2Id',
+  'fichaTecnica', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'fotos', 'descricao', 'conversaoAtiva', 'conversoes',
 ] as const;
+const COLUNAS_GRADE = ['id', 'produtoId', 'opcao1Id', 'opcao2Id', 'ean', 'valor', 'estoque', 'custoMedio', 'custoUltimaCompra', 'ativo'] as const;
 
 type Linha = Record<(typeof COLUNAS)[number], unknown>;
+type LinhaGrade = Record<(typeof COLUNAS_GRADE)[number], unknown>;
 type VariacaoDoProduto = { variacaoId: string; opcoes: string[] };
 
 const NUMERICOS = ['custoMedio', 'custoUltimaCompra', 'custoAtual', 'markup', 'margemDesejada', 'despesasVenda'] as const;
 
+/** Linha da grade → item do front ("CAMISA TAL - P": as opções vêm em combinacao) */
+function paraItemGrade(g: LinhaGrade) {
+  const i: Record<string, unknown> = {
+    id: g.id,
+    combinacao: [g.opcao1Id, g.opcao2Id].filter(Boolean),
+    valor: Number(g.valor),
+    estoque: Number(g.estoque),
+    ativo: g.ativo,
+  };
+  if (g.ean) i.ean = g.ean;
+  if (g.custoMedio !== null) i.custoMedio = Number(g.custoMedio);
+  if (g.custoUltimaCompra !== null) i.custoUltimaCompra = Number(g.custoUltimaCompra);
+  return i;
+}
+
 /** Linha → produto do front: sem os campos vazios (null, '', [] e os padrões) */
-function paraProduto(l: Linha, variacoes?: VariacaoDoProduto[]) {
+function paraProduto(l: Linha, variacoes?: VariacaoDoProduto[], grade?: LinhaGrade[]) {
   const p: Record<string, unknown> = {
     id: l.id,
     codigo: Number(l.codigo),
@@ -114,37 +132,34 @@ function paraProduto(l: Linha, variacoes?: VariacaoDoProduto[]) {
     criadoEm: (l.criadoEm as Date).toISOString().slice(0, 10),
   };
   for (const k of NUMERICOS) if (l[k] !== null) p[k] = Number(l[k]);
-  for (const k of ['ean', 'unidade', 'categoriaId', 'marcaId', 'centroId', 'metodoPreco', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'descricao', 'paiId'] as const)
+  for (const k of ['ean', 'unidade', 'categoriaId', 'marcaId', 'centroId', 'metodoPreco', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'descricao'] as const)
     if (l[k]) p[k] = l[k];
   if (l.controlaEstoque === false) p.controlaEstoque = false;
   if (l.fichaTecnica) p.fichaTecnica = l.fichaTecnica;
   if ((l.fotos as unknown[]).length) p.fotos = l.fotos;
   if (l.conversaoAtiva) p.conversaoAtiva = true;
   if ((l.conversoes as unknown[]).length) p.conversoes = l.conversoes;
-  if (l.paiId) p.combinacao = [l.opcao1Id, l.opcao2Id].filter(Boolean);
-  if (variacoes?.length) p.variacoes = variacoes;
+  if (l.formato === 'variacao') {
+    p.variacoes = variacoes ?? [];
+    p.grade = (grade ?? []).map(paraItemGrade);
+  }
   return p;
 }
 
 /** Variações escolhidas de cada produto com variação (as opções na ordem do cadastro da variação) */
-async function variacoesDosProdutos(trx: Trx, ids?: string[]) {
-  if (ids && !ids.length) return new Map<string, VariacaoDoProduto[]>();
+async function variacoesDosProdutos(trx: Trx, ids: string[]) {
+  const mapa = new Map<string, VariacaoDoProduto[]>();
+  if (!ids.length) return mapa;
   const [vars, opcoes] = await Promise.all([
-    trx
-      .selectFrom('estoqueProdutoVariacoes')
-      .select(['produtoId', 'variacaoId'])
-      .$if(!!ids, (q) => q.where('produtoId', 'in', ids!))
-      .orderBy('posicao')
-      .execute(),
+    trx.selectFrom('estoqueProdutoVariacoes').select(['produtoId', 'variacaoId']).where('produtoId', 'in', ids).orderBy('posicao').execute(),
     trx
       .selectFrom('estoqueProdutoOpcoes as po')
       .innerJoin('estoqueVariacaoOpcoes as o', 'o.id', 'po.opcaoId')
       .select(['po.produtoId', 'po.opcaoId', 'o.variacaoId'])
-      .$if(!!ids, (q) => q.where('po.produtoId', 'in', ids!))
+      .where('po.produtoId', 'in', ids)
       .orderBy('o.ordem')
       .execute(),
   ]);
-  const mapa = new Map<string, VariacaoDoProduto[]>();
   for (const v of vars) {
     const lista = mapa.get(v.produtoId) ?? [];
     lista.push({ variacaoId: v.variacaoId, opcoes: opcoes.filter((o) => o.produtoId === v.produtoId && o.variacaoId === v.variacaoId).map((o) => o.opcaoId) });
@@ -153,19 +168,41 @@ async function variacoesDosProdutos(trx: Trx, ids?: string[]) {
   return mapa;
 }
 
-/** Todos os produtos, ou só os dos ids (e os filhos deles, com `familia`) */
-export async function listarProdutos(trx: Trx, filtro?: { ids?: string[]; familia?: string[] }) {
-  if (filtro && !(filtro.ids ?? filtro.familia)?.length) return [];
+/** Grade de cada produto, na ordem das opções (1ª variação, depois a 2ª) */
+async function gradeDosProdutos(trx: Trx, ids: string[]) {
+  const mapa = new Map<string, LinhaGrade[]>();
+  if (!ids.length) return mapa;
+  const linhas = await trx
+    .selectFrom('estoqueProdutoGrade as g')
+    .innerJoin('estoqueVariacaoOpcoes as o1', 'o1.id', 'g.opcao1Id')
+    .leftJoin('estoqueVariacaoOpcoes as o2', 'o2.id', 'g.opcao2Id')
+    .select(COLUNAS_GRADE.map((c) => `g.${c}` as const))
+    .where('g.produtoId', 'in', ids)
+    .orderBy('o1.ordem')
+    .orderBy('o2.ordem')
+    .execute();
+  for (const g of linhas) mapa.set(g.produtoId, [...(mapa.get(g.produtoId) ?? []), g as LinhaGrade]);
+  return mapa;
+}
+
+/** Todos os produtos, ou só os dos ids */
+export async function listarProdutos(trx: Trx, ids?: string[]) {
+  if (ids && !ids.length) return [];
   const linhas = await trx
     .selectFrom('estoqueProdutos')
     .select(COLUNAS)
-    .$if(!!filtro?.ids, (q) => q.where('id', 'in', filtro!.ids!))
-    .$if(!!filtro?.familia, (q) => q.where((eb) => eb.or([eb('id', 'in', filtro!.familia!), eb('paiId', 'in', filtro!.familia!)])))
+    .$if(!!ids, (q) => q.where('id', 'in', ids!))
     .orderBy(sql`lower(nome)`)
     .execute();
-  const pais = linhas.filter((l) => l.formato === 'variacao').map((l) => l.id);
-  const variacoes = await variacoesDosProdutos(trx, filtro ? pais : undefined);
-  return linhas.map((l) => paraProduto(l as Linha, variacoes.get(l.id)));
+  const comVariacao = linhas.filter((l) => l.formato === 'variacao').map((l) => l.id);
+  const [variacoes, grade] = await Promise.all([variacoesDosProdutos(trx, comVariacao), gradeDosProdutos(trx, comVariacao)]);
+  return linhas.map((l) => paraProduto(l as Linha, variacoes.get(l.id), grade.get(l.id)));
+}
+
+async function obter(trx: Trx, id: string) {
+  const [p] = await listarProdutos(trx, [id]);
+  if (!p) throw naoEncontrado('Produto não encontrado');
+  return p;
 }
 
 /* ---------- Cadastro ---------- */
@@ -197,31 +234,26 @@ const dadosDoProduto = (d: DadosProduto) => ({
   conversoes: JSON.stringify(d.conversoes),
 });
 
-/** Cria ou atualiza o produto (e, com variação, os filhos); devolve o produto e os filhos */
+/** Cria ou atualiza o produto (e, com variação, a grade); devolve o produto como ficou */
 export async function salvarProduto(trx: Trx, id: string | null, d: DadosProduto) {
-  const atual = id ? await trx.selectFrom('estoqueProdutos').select(['id', 'paiId']).where('id', '=', id).executeTakeFirst() : undefined;
-  if (id && !atual) throw naoEncontrado('Produto não encontrado');
-  // A variação (filho) continua sendo variação: não vira outro formato nem tem variações próprias
-  const ehFilho = !!atual?.paiId;
-  if (ehFilho) d = { ...d, formato: 'simples', variacoes: [], filhos: [] };
-  if (d.formato !== 'variacao') d = { ...d, variacoes: [], filhos: [] };
-
-  const filhosAtuais = id ? await trx.selectFrom('estoqueProdutos').select(['id', 'opcao1Id', 'opcao2Id']).where('paiId', '=', id).execute() : [];
+  if (d.formato !== 'variacao') d = { ...d, variacoes: [], grade: [] };
   const dados = dadosDoProduto(d);
+  // Produto com variação e kit não têm saldo próprio (o da variação fica na grade)
+  const semSaldo = d.formato === 'variacao' || d.formato === 'kit';
   const p = id
-    ? await trx.updateTable('estoqueProdutos').set(dados).where('id', '=', id).returning(['id', 'centroId']).executeTakeFirstOrThrow()
+    ? await trx.updateTable('estoqueProdutos').set(dados).where('id', '=', id).returning('id').executeTakeFirst()
     : await trx
         .insertInto('estoqueProdutos')
-        .values({ ...dados, estoque: d.formato === 'variacao' || d.formato === 'kit' ? 0 : d.estoque })
-        .returning(['id', 'centroId'])
+        .values({ ...dados, estoque: semSaldo ? 0 : d.estoque })
+        .returning('id')
         .executeTakeFirstOrThrow();
-
-  if (!ehFilho) await salvarFilhos(trx, p.id, d, filhosAtuais);
-  return listarProdutos(trx, { familia: [p.id] });
+  if (!p) throw naoEncontrado('Produto não encontrado');
+  await salvarGrade(trx, p.id, d);
+  return obter(trx, p.id);
 }
 
-/** Variações escolhidas, filhos de cada combinação e remoção dos filhos que saíram */
-async function salvarFilhos(trx: Trx, paiId: string, d: DadosProduto, filhosAtuais: { id: string; opcao1Id: string | null; opcao2Id: string | null }[]) {
+/** Variações escolhidas e a grade: cria as combinações novas, atualiza as que ficaram e remove as que saíram */
+async function salvarGrade(trx: Trx, produtoId: string, d: DadosProduto) {
   const chave = (ids: (string | null)[]) => ids.filter(Boolean).join('|');
 
   // Opções escolhidas, conferidas no cadastro de cada variação e na ordem dele
@@ -229,65 +261,39 @@ async function salvarFilhos(trx: Trx, paiId: string, d: DadosProduto, filhosAtua
   if (d.formato === 'variacao' && !variacaoIds.length) throw requisicaoInvalida('Escolha ao menos uma variação', { variacoes: 'Escolha ao menos uma variação' });
   if (new Set(variacaoIds).size !== variacaoIds.length) throw requisicaoInvalida('A mesma variação foi escolhida duas vezes', { variacoes: 'Variação repetida' });
   const opcoesCadastro = variacaoIds.length
-    ? await trx.selectFrom('estoqueVariacaoOpcoes').select(['id', 'variacaoId', 'nome', 'ordem']).where('variacaoId', 'in', variacaoIds).orderBy('ordem').execute()
+    ? await trx.selectFrom('estoqueVariacaoOpcoes').select(['id', 'variacaoId', 'ordem']).where('variacaoId', 'in', variacaoIds).orderBy('ordem').execute()
     : [];
   const escolhidas = d.variacoes.map((v, i) => {
     const doCadastro = opcoesCadastro.filter((o) => o.variacaoId === v.variacaoId);
     if (!doCadastro.length) throw requisicaoInvalida('Variação não encontrada', { [`variacoes.${i}.variacaoId`]: 'Variação não encontrada' });
     const opcoes = doCadastro.filter((o) => v.opcoes.includes(o.id));
     if (opcoes.length !== new Set(v.opcoes).size) throw requisicaoInvalida('Opção que não é desta variação', { [`variacoes.${i}.opcoes`]: 'Opção inválida' });
-    return opcoes;
+    return opcoes.map((o) => o.id);
   });
-  const combinacoes = escolhidas.reduce<(typeof opcoesCadastro)[]>((acc, opcoes) => acc.flatMap((c) => opcoes.map((o) => [...c, o])), escolhidas.length ? [[]] : []);
-  const filhosPorChave = new Map(d.filhos.map((f) => [chave(f.combinacao), f]));
-  const faltando = combinacoes.find((c) => !filhosPorChave.has(chave(c.map((o) => o.id))));
-  if (faltando) throw requisicaoInvalida('As variações do produto mudaram. Confira a tabela de variações e salve de novo.');
+  const combinacoes = escolhidas.reduce<string[][]>((acc, opcoes) => acc.flatMap((c) => opcoes.map((o) => [...c, o])), escolhidas.length ? [[]] : []);
+  const itensPorChave = new Map(d.grade.map((g) => [chave(g.combinacao), g]));
+  if (combinacoes.some((c) => !itensPorChave.has(chave(c)))) throw requisicaoInvalida('As variações do produto mudaram. Confira a grade e salve de novo.');
 
-  // Filhos que saíram da combinação deixam de existir
-  const validas = new Set(combinacoes.map((c) => chave(c.map((o) => o.id))));
-  const sairam = filhosAtuais.filter((f) => !validas.has(chave([f.opcao1Id, f.opcao2Id]))).map((f) => f.id);
-  if (sairam.length) await trx.deleteFrom('estoqueProdutos').where('id', 'in', sairam).execute();
-
-  await trx.deleteFrom('estoqueProdutoOpcoes').where('produtoId', '=', paiId).execute();
-  await trx.deleteFrom('estoqueProdutoVariacoes').where('produtoId', '=', paiId).execute();
+  await trx.deleteFrom('estoqueProdutoOpcoes').where('produtoId', '=', produtoId).execute();
+  await trx.deleteFrom('estoqueProdutoVariacoes').where('produtoId', '=', produtoId).execute();
   for (const [i, opcoes] of escolhidas.entries()) {
-    await trx.insertInto('estoqueProdutoVariacoes').values({ produtoId: paiId, posicao: i + 1, variacaoId: variacaoIds[i] }).execute();
-    await trx.insertInto('estoqueProdutoOpcoes').values(opcoes.map((o) => ({ produtoId: paiId, opcaoId: o.id }))).execute();
+    await trx.insertInto('estoqueProdutoVariacoes').values({ produtoId, posicao: i + 1, variacaoId: variacaoIds[i] }).execute();
+    await trx.insertInto('estoqueProdutoOpcoes').values(opcoes.map((opcaoId) => ({ produtoId, opcaoId }))).execute();
   }
-  if (!combinacoes.length) return;
 
-  // O que os filhos herdam do pai
-  const herdados = {
-    formato: 'simples' as const,
-    unidade: d.unidade,
-    categoriaId: d.categoriaId,
-    marcaId: d.marcaId,
-    ncm: d.ncm,
-    cest: d.cest,
-    cclasstrib: d.cclasstrib,
-    grupoTributarioId: d.grupoTributarioId,
-  };
-  const existentes = new Map(filhosAtuais.filter((f) => !sairam.includes(f.id)).map((f) => [chave([f.opcao1Id, f.opcao2Id]), f.id]));
+  // Combinações que saíram deixam de existir; as que ficaram mantêm o saldo
+  const atuais = await trx.selectFrom('estoqueProdutoGrade').select(['id', 'opcao1Id', 'opcao2Id']).where('produtoId', '=', produtoId).execute();
+  const validas = new Set(combinacoes.map(chave));
+  const sairam = atuais.filter((g) => !validas.has(chave([g.opcao1Id, g.opcao2Id]))).map((g) => g.id);
+  if (sairam.length) await trx.deleteFrom('estoqueProdutoGrade').where('id', 'in', sairam).execute();
+  const existentes = new Map(atuais.filter((g) => !sairam.includes(g.id)).map((g) => [chave([g.opcao1Id, g.opcao2Id]), g.id]));
 
   for (const c of combinacoes) {
-    const k = chave(c.map((o) => o.id));
-    const f = filhosPorChave.get(k)!;
-    const opcoes = { opcao1Id: c[0].id, opcao2Id: c[1]?.id ?? null };
-    const comuns = { ...herdados, ...opcoes, ean: f.ean, valor: f.valor, paiId };
-    const existente = existentes.get(k);
-    if (existente) {
-      await trx.updateTable('estoqueProdutos').set(comuns).where('id', '=', existente).execute();
-    } else if (f.vinculoId) {
-      const v = await trx.selectFrom('estoqueProdutos').select(['id', 'paiId', 'formato']).where('id', '=', f.vinculoId).executeTakeFirst();
-      if (!v || v.id === paiId || v.paiId || v.formato === 'variacao' || v.formato === 'kit')
-        throw requisicaoInvalida('O produto vinculado não pode ser uma variação deste produto');
-      await trx.updateTable('estoqueProdutos').set(comuns).where('id', '=', v.id).execute();
-    } else {
-      await trx
-        .insertInto('estoqueProdutos')
-        .values({ ...comuns, nome: `${d.nome} ${c.map((o) => o.nome).join('-')}`, estoque: f.estoque, centroId: d.centroId, ativo: true })
-        .execute();
-    }
+    const item = itensPorChave.get(chave(c))!;
+    const comuns = { ean: item.ean, valor: item.valor, ativo: item.ativo };
+    const existente = existentes.get(chave(c));
+    if (existente) await trx.updateTable('estoqueProdutoGrade').set(comuns).where('id', '=', existente).execute();
+    else await trx.insertInto('estoqueProdutoGrade').values({ ...comuns, produtoId, opcao1Id: c[0], opcao2Id: c[1] ?? null, estoque: item.estoque }).execute();
   }
 }
 
@@ -299,37 +305,46 @@ export async function atualizarParcial(trx: Trx, id: string, d: z.infer<typeof z
     .where('id', '=', id)
     .executeTakeFirst();
   if (!r.numUpdatedRows) throw naoEncontrado('Produto não encontrado');
-  return (await listarProdutos(trx, { ids: [id] }))[0];
+  return obter(trx, id);
 }
 
-/** Saldo (+/-) e custos das compras; devolve os produtos como ficaram */
+/** Saldo (+/-) e custos das compras, no produto ou na linha da grade; devolve os produtos como ficaram */
 export async function atualizarSaldos(trx: Trx, itens: z.infer<typeof zSaldos>) {
   for (const it of itens) {
+    const custos = {
+      ...(it.custoMedio !== undefined && { custoMedio: it.custoMedio }),
+      ...(it.custoUltimaCompra !== undefined && { custoUltimaCompra: it.custoUltimaCompra }),
+    };
+    if (it.gradeId) {
+      const r = await trx
+        .updateTable('estoqueProdutoGrade')
+        .set((eb) => ({ estoque: sql`round(${eb.ref('estoque')} + ${it.estoque}, 3)`, ...custos }))
+        .where('id', '=', it.gradeId)
+        .where('produtoId', '=', it.id)
+        .executeTakeFirst();
+      if (!r.numUpdatedRows) throw naoEncontrado('Variação do produto não encontrada');
+      continue;
+    }
+    // O produto com variação não tem saldo próprio: a entrada e a saída vão na grade
+    const p = await trx.selectFrom('estoqueProdutos').select('formato').where('id', '=', it.id).executeTakeFirst();
+    if (!p) throw naoEncontrado('Produto não encontrado');
+    if (p.formato === 'variacao') throw requisicaoInvalida('O estoque do produto com variação fica em cada variação: informe a variação');
     await trx
       .updateTable('estoqueProdutos')
-      .set((eb) => ({
-        estoque: sql`round(${eb.ref('estoque')} + ${it.estoque}, 3)`,
-        ...(it.custoMedio !== undefined && { custoMedio: it.custoMedio }),
-        ...(it.custoUltimaCompra !== undefined && { custoUltimaCompra: it.custoUltimaCompra }),
-      }))
+      .set((eb) => ({ estoque: sql`round(${eb.ref('estoque')} + ${it.estoque}, 3)`, ...custos }))
       .where('id', '=', it.id)
       .execute();
   }
-  return listarProdutos(trx, { ids: [...new Set(itens.map((i) => i.id))] });
+  return listarProdutos(trx, [...new Set(itens.map((i) => i.id))]);
 }
 
 export async function definirAtivo(trx: Trx, ids: string[], ativo: boolean) {
   await trx.updateTable('estoqueProdutos').set({ ativo }).where('id', 'in', ids).execute();
 }
 
-/** Exclui os produtos (e as variações dos produtos com variação); devolve todos os ids removidos */
+/** Exclui os produtos (a grade vai junto); devolve os ids removidos */
 export async function excluirProdutos(trx: Trx, ids: string[]) {
-  const removidos = await trx
-    .selectFrom('estoqueProdutos')
-    .select('id')
-    .where((eb) => eb.or([eb('id', 'in', ids), eb('paiId', 'in', ids)]))
-    .execute();
+  const removidos = await trx.deleteFrom('estoqueProdutos').where('id', 'in', ids).returning('id').execute();
   if (!removidos.length) throw naoEncontrado('Produto não encontrado');
-  await trx.deleteFrom('estoqueProdutos').where('id', 'in', ids).execute();
   return removidos.map((r) => r.id);
 }

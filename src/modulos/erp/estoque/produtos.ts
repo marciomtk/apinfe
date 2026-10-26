@@ -13,7 +13,8 @@ import { limparHtml } from '../../../core/ia.js';
  * Produto com variação: escolhe até 2 variações da empresa e, de cada uma, as opções que tem. Cada combinação
  * (ex.: CAMISA × P) é uma linha da grade do produto, com EAN, preço, custos e saldo próprios. O produto com
  * variação não tem saldo: o estoque vive na grade (o total é a soma) e entra/sai direto na linha da grade.
- * O front manda a linha de cada combinação (EAN, valor, situação e o saldo inicial das novas) e a API cria,
+ * O front manda a linha de cada combinação (EAN, custo próprio, preço, situação e o saldo inicial das novas): a
+ * precificação do produto é o padrão da grade e a linha pode ter custo próprio ou preço digitado. e a API cria,
  * atualiza ou remove as linhas; a grade não usa a sequência de códigos dos produtos.
  */
 
@@ -34,7 +35,12 @@ const zItemGrade = z.object({
   /** Opções da combinação, na ordem das variações do produto */
   combinacao: z.array(zUuid).min(1).max(2),
   ean: zTexto(14),
+  /** Custo próprio da linha (null = segue o custo atual do produto) */
+  custoAtual: zNumeroNulo.default(null),
+  /** Preço de venda da linha (calculado pela precificação do produto ou digitado) */
   valor: zValor,
+  /** true: o preço foi digitado na linha e não acompanha a precificação do produto */
+  valorManual: z.boolean().default(false),
   ativo: z.boolean().default(true),
   /** Saldo inicial (só na linha nova; depois muda pelas movimentações) */
   estoque: z.coerce.number().default(0),
@@ -96,7 +102,7 @@ const COLUNAS = [
   'custoMedio', 'custoUltimaCompra', 'custoAtual', 'metodoPreco', 'markup', 'margemDesejada', 'despesasVenda', 'controlaEstoque',
   'fichaTecnica', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'fotos', 'descricao', 'conversaoAtiva', 'conversoes',
 ] as const;
-const COLUNAS_GRADE = ['id', 'produtoId', 'opcao1Id', 'opcao2Id', 'ean', 'valor', 'estoque', 'custoMedio', 'custoUltimaCompra', 'ativo'] as const;
+const COLUNAS_GRADE = ['id', 'produtoId', 'opcao1Id', 'opcao2Id', 'ean', 'custoAtual', 'valor', 'valorManual', 'estoque', 'custoMedio', 'custoUltimaCompra', 'ativo'] as const;
 
 type Linha = Record<(typeof COLUNAS)[number], unknown>;
 type LinhaGrade = Record<(typeof COLUNAS_GRADE)[number], unknown>;
@@ -114,6 +120,8 @@ function paraItemGrade(g: LinhaGrade) {
     ativo: g.ativo,
   };
   if (g.ean) i.ean = g.ean;
+  if (g.custoAtual !== null) i.custoAtual = Number(g.custoAtual);
+  if (g.valorManual) i.valorManual = true;
   if (g.custoMedio !== null) i.custoMedio = Number(g.custoMedio);
   if (g.custoUltimaCompra !== null) i.custoUltimaCompra = Number(g.custoUltimaCompra);
   return i;
@@ -290,7 +298,7 @@ async function salvarGrade(trx: Trx, produtoId: string, d: DadosProduto) {
 
   for (const c of combinacoes) {
     const item = itensPorChave.get(chave(c))!;
-    const comuns = { ean: item.ean, valor: item.valor, ativo: item.ativo };
+    const comuns = { ean: item.ean, custoAtual: item.custoAtual, valor: item.valor, valorManual: item.valorManual, ativo: item.ativo };
     const existente = existentes.get(chave(c));
     if (existente) await trx.updateTable('estoqueProdutoGrade').set(comuns).where('id', '=', existente).execute();
     else await trx.insertInto('estoqueProdutoGrade').values({ ...comuns, produtoId, opcao1Id: c[0], opcao2Id: c[1] ?? null, estoque: item.estoque }).execute();

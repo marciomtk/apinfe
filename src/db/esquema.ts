@@ -834,7 +834,9 @@ export interface EstoqueProdutoGradeTabela extends ColunasTenant {
   opcao1Id: string;
   opcao2Id: string | null;
   ean: Generated<string>;
+  custoAtual: DecimalNulo;
   valor: Percentual;
+  valorManual: Generated<boolean>;
   estoque: Percentual;
   custoMedio: DecimalNulo;
   custoUltimaCompra: DecimalNulo;

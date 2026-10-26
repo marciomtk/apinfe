@@ -901,6 +901,16 @@ try {
     const azul38 = pai.grade![0];
     assert.deepEqual(azul38.combinacao, [op(tam, '38'), op(cor, 'Azul')]);
     assert.equal(pai.grade![3].estoque, 3, 'saldo inicial da variação');
+    // Precificação da linha: custo próprio e preço manual ficam gravados
+    const comPreco = await chamar('PUT', `/produtos/${pai.id}`, tokA, {
+      ...corpoTenis,
+      custoAtual: 50, metodoPreco: 'markup', markup: 100,
+      grade: combinacoes.map((f, i) => (i === 1 ? { ...f, custoAtual: 60, valor: 120 } : i === 2 ? { ...f, valor: 150, valorManual: true } : f)),
+    });
+    assert.equal(comPreco.status, 200, JSON.stringify(comPreco.corpo));
+    const linhas = (comPreco.corpo as P).grade as (Item & { custoAtual?: number; valorManual?: boolean })[];
+    assert.deepEqual([linhas[1].custoAtual, linhas[1].valor, linhas[1].valorManual], [60, 120, undefined]);
+    assert.deepEqual([linhas[2].custoAtual, linhas[2].valor, linhas[2].valorManual], [undefined, 150, true]);
     const outro = (await chamar('POST', '/produtos', tokA, { nome: 'BONÉ', valor: 30 })).corpo as P;
     assert.equal(outro.codigo, pai.codigo + 1);
 

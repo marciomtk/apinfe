@@ -199,7 +199,11 @@ create table estoque_produto_grade (
   opcao1_id             uuid not null references estoque_variacao_opcoes (id) on delete restrict,
   opcao2_id             uuid references estoque_variacao_opcoes (id) on delete restrict,
   ean                   text not null default '',
+  -- Precificação: a linha segue a do produto (custo atual, despesas, markup/margem) ou tem custo próprio
+  -- (null = o custo atual do produto) e, digitado na linha, o preço manual. `valor` é sempre o preço de venda dela.
+  custo_atual           numeric(14, 4),
   valor                 numeric(14, 2) not null default 0,
+  valor_manual          boolean not null default false,
   estoque               numeric(14, 3) not null default 0,
   custo_medio           numeric(14, 4),
   custo_ultima_compra   numeric(14, 4),

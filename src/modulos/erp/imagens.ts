@@ -203,7 +203,10 @@ export async function baixarImagem(endereco: string) {
         headers: { 'User-Agent': UA, Accept: 'image/webp,image/*,*/*;q=0.8', Referer: 'https://www.bing.com/' },
         signal: AbortSignal.timeout(TEMPO_LIMITE),
       });
-    } catch {
+    } catch (e) {
+      // Site fora do ar, lento, recusando a conexão…: o motivo fica no log (a tela usa a miniatura do buscador)
+      const causa = e instanceof Error ? ((e.cause as Error | undefined)?.message ?? e.message) : String(e);
+      console.warn(`[imagens] falha ao baixar ${url.host}: ${causa}`);
       throw new ErroApi(502, 'Não foi possível baixar a imagem desse site', 'imagem_indisponivel');
     }
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {

@@ -875,7 +875,7 @@ try {
     const simples = await chamar('POST', '/produtos', tokA, { nome: 'COCA LATA', valor: 6.5, categoriaId: revenda, unidade: 'Unidade (UN)', estoque: 10, custoAtual: 3, metodoPreco: 'markup', markup: 116.67, descricao: '<p onclick="x()">Gelada <script>x</script></p>' });
     assert.equal(simples.status, 201, JSON.stringify(simples.corpo));
     const coca = simples.corpo;
-    assert.equal(coca.estoque, 10, 'saldo inicial');
+    assert.equal(coca.estoque, 0, 'o cadastro não dá saldo inicial (estoque entra por movimentação)');
     assert.equal(coca.descricao, '<p>Gelada </p>', 'descrição limpa');
     assert.ok(Number.isInteger(coca.codigo) && coca.codigo > 0, 'código sequencial da empresa');
 
@@ -900,7 +900,7 @@ try {
     assert.deepEqual(pai.grade!.map((g) => g.ean), ['7890000000000', '7890000000001', '7890000000002', '7890000000003'], 'na ordem das opções');
     const azul38 = pai.grade![0];
     assert.deepEqual(azul38.combinacao, [op(tam, '38'), op(cor, 'Azul')]);
-    assert.equal(pai.grade![3].estoque, 3, 'saldo inicial da variação');
+    assert.ok(pai.grade!.every((g) => g.estoque === 0), 'a linha nova da grade também nasce sem saldo');
     // Precificação da linha: custo próprio e preço manual ficam gravados
     const comPreco = await chamar('PUT', `/produtos/${pai.id}`, tokA, {
       ...corpoTenis,
@@ -957,7 +957,7 @@ try {
     // Saldos e custos do produto simples (compras, movimentações e vendas)
     const saldos = await chamar('POST', '/produtos/saldos', tokA, [{ id: coca.id, estoque: -2.5, custoMedio: 3.1, custoUltimaCompra: 3.2 }, { id: coca.id, estoque: 1 }]);
     assert.equal(saldos.status, 200, JSON.stringify(saldos.corpo));
-    assert.deepEqual([saldos.corpo[0].estoque, saldos.corpo[0].custoMedio, saldos.corpo[0].custoUltimaCompra], [8.5, 3.1, 3.2]);
+    assert.deepEqual([saldos.corpo[0].estoque, saldos.corpo[0].custoMedio, saldos.corpo[0].custoUltimaCompra], [-1.5, 3.1, 3.2]);
     // Edição parcial (conversão de unidade criada na compra)
     const parcial = await chamar('PATCH', `/produtos/${coca.id}`, tokA, { conversaoAtiva: true, conversoes: [{ id: 'c1', unidadeCompra: 'Caixa (CX)', fator: 12 }] });
     assert.equal(parcial.corpo.conversoes[0].fator, 12);

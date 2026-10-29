@@ -13,7 +13,8 @@ import { limparHtml } from '../../../core/ia.js';
  * Produto com variação: escolhe até 2 variações da empresa e, de cada uma, as opções que tem. Cada combinação
  * (ex.: CAMISA × P) é uma linha da grade do produto, com EAN, preço, custos e saldo próprios. O produto com
  * variação não tem saldo: o estoque vive na grade (o total é a soma) e entra/sai direto na linha da grade.
- * O front manda a linha de cada combinação (EAN, custo próprio, preço, situação e o saldo inicial das novas): a
+ * O cadastro não dá saldo inicial (o produto e a linha nova nascem com 0): todo estoque entra por uma movimentação.
+ * O front manda a linha de cada combinação (EAN, custo próprio, preço e situação): a
  * precificação do produto é o padrão da grade e a linha pode ter custo próprio ou preço digitado. e a API cria,
  * atualiza ou remove as linhas; a grade não usa a sequência de códigos dos produtos.
  */
@@ -42,8 +43,6 @@ const zItemGrade = z.object({
   /** true: o preço foi digitado na linha e não acompanha a precificação do produto */
   valorManual: z.boolean().default(false),
   ativo: z.boolean().default(true),
-  /** Saldo inicial (só na linha nova; depois muda pelas movimentações) */
-  estoque: z.coerce.number().default(0),
 });
 
 export const zProduto = z.object({
@@ -71,8 +70,6 @@ export const zProduto = z.object({
   descricao: zTexto(20000).transform((v) => limparHtml(v)),
   conversaoAtiva: z.boolean().default(false),
   conversoes: z.array(zConversao).max(50).default([]),
-  /** Saldo inicial (só no cadastro; depois muda pelas movimentações) */
-  estoque: z.coerce.number().default(0),
   variacoes: z.array(z.object({ variacaoId: zUuid, opcoes: z.array(zUuid).min(1, 'Escolha ao menos uma opção') })).max(2, 'Máximo de 2 variações').default([]),
   grade: z.array(zItemGrade).max(400, 'Máximo de 400 variações').default([]),
 });
@@ -246,13 +243,11 @@ const dadosDoProduto = (d: DadosProduto) => ({
 export async function salvarProduto(trx: Trx, id: string | null, d: DadosProduto) {
   if (d.formato !== 'variacao') d = { ...d, variacoes: [], grade: [] };
   const dados = dadosDoProduto(d);
-  // Produto com variação e kit não têm saldo próprio (o da variação fica na grade)
-  const semSaldo = d.formato === 'variacao' || d.formato === 'kit';
   const p = id
     ? await trx.updateTable('estoqueProdutos').set(dados).where('id', '=', id).returning('id').executeTakeFirst()
     : await trx
         .insertInto('estoqueProdutos')
-        .values({ ...dados, estoque: semSaldo ? 0 : d.estoque })
+        .values({ ...dados, estoque: 0 })
         .returning('id')
         .executeTakeFirstOrThrow();
   if (!p) throw naoEncontrado('Produto não encontrado');
@@ -301,7 +296,7 @@ async function salvarGrade(trx: Trx, produtoId: string, d: DadosProduto) {
     const comuns = { ean: item.ean, custoAtual: item.custoAtual, valor: item.valor, valorManual: item.valorManual, ativo: item.ativo };
     const existente = existentes.get(chave(c));
     if (existente) await trx.updateTable('estoqueProdutoGrade').set(comuns).where('id', '=', existente).execute();
-    else await trx.insertInto('estoqueProdutoGrade').values({ ...comuns, produtoId, opcao1Id: c[0], opcao2Id: c[1] ?? null, estoque: item.estoque }).execute();
+    else await trx.insertInto('estoqueProdutoGrade').values({ ...comuns, produtoId, opcao1Id: c[0], opcao2Id: c[1] ?? null, estoque: 0 }).execute();
   }
 }
 

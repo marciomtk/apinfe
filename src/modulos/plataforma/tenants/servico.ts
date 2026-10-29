@@ -249,7 +249,7 @@ export async function criarTenant(trx: Trx, d: TenantEntrada, tipoUsuario: 'mast
   await sql`select criar_categorias_receitas(${t.id}::uuid)`.execute(trx);
   // Grupos tributários de referência (revenda tributada e revenda com substituição tributária)
   await sql`select criar_grupos_tributarios_padrao(${t.id}::uuid)`.execute(trx);
-  // Categorias de produto (tipos de item do SPED) e unidades de medida mais usadas
+  // Unidades de medida mais usadas (as categorias de produto a empresa cadastra)
   await sql`select criar_cadastros_estoque_padrao(${t.id}::uuid)`.execute(trx);
   return { cliente: await obterTenant(trx, t.id), senhaInicial };
 }

@@ -849,12 +849,14 @@ try {
   });
 
   await passo('ERP: produtos, cadastros do estoque e variações (opções escolhidas por produto; exclusão bloqueada em uso)', async () => {
-    // Empresa já vem com as categorias (tipos do SPED) e unidades
-    const cats = (await chamar('GET', '/estoque/categorias', tokA)).corpo as { id: string; nome: string }[];
-    assert.ok(cats.some((c) => c.nome === 'Mercadoria para Revenda') && cats.length === 12, JSON.stringify(cats.map((c) => c.nome)));
+    // Empresa já vem com as unidades, mas sem categorias (a empresa cadastra as dela)
+    assert.deepEqual((await chamar('GET', '/estoque/categorias', tokA)).corpo, [], 'empresa nasce sem categorias');
     const uns = (await chamar('GET', '/estoque/unidades', tokA)).corpo as { id: string; sigla: string; descricao: string }[];
     assert.ok(uns.some((u) => u.sigla === 'UN' && u.descricao === 'Unidade'));
-    const revenda = cats.find((c) => c.nome === 'Mercadoria para Revenda')!.id;
+    assert.equal((await chamar('POST', '/estoque/unidades', tokA, { sigla: ' un ', descricao: 'Outra' })).status, 409, 'sigla sem repetir');
+    const novaCat = await chamar('POST', '/estoque/categorias', tokA, { nome: 'Mercadoria para Revenda' });
+    assert.equal(novaCat.status, 201, JSON.stringify(novaCat.corpo));
+    const revenda = novaCat.corpo.id as string;
     assert.equal((await chamar('POST', '/estoque/categorias', tokA, { nome: 'mercadoria para revenda' })).status, 409, 'nome sem repetir');
 
     // Variações: cadastro com opções em ordem; tipo pizza exige prefixo

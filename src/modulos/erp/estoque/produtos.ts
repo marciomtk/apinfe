@@ -43,6 +43,8 @@ const zItemGrade = z.object({
   /** true: o preço foi digitado na linha e não acompanha a precificação do produto */
   valorManual: z.boolean().default(false),
   ativo: z.boolean().default(true),
+  /** Ficha técnica da variação (cada tamanho/sabor com os seus insumos) */
+  fichaTecnica: zFicha.nullish().transform((v) => v ?? null),
 });
 
 export const zProduto = z.object({
@@ -99,7 +101,7 @@ const COLUNAS = [
   'custoMedio', 'custoUltimaCompra', 'custoAtual', 'metodoPreco', 'markup', 'margemDesejada', 'despesasVenda', 'controlaEstoque',
   'fichaTecnica', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'fotos', 'descricao', 'conversaoAtiva', 'conversoes',
 ] as const;
-const COLUNAS_GRADE = ['id', 'produtoId', 'opcao1Id', 'opcao2Id', 'ean', 'custoAtual', 'valor', 'valorManual', 'estoque', 'custoMedio', 'custoUltimaCompra', 'ativo'] as const;
+const COLUNAS_GRADE = ['id', 'produtoId', 'opcao1Id', 'opcao2Id', 'ean', 'custoAtual', 'valor', 'valorManual', 'estoque', 'custoMedio', 'custoUltimaCompra', 'ativo', 'fichaTecnica'] as const;
 
 type Linha = Record<(typeof COLUNAS)[number], unknown>;
 type LinhaGrade = Record<(typeof COLUNAS_GRADE)[number], unknown>;
@@ -121,6 +123,7 @@ function paraItemGrade(g: LinhaGrade) {
   if (g.valorManual) i.valorManual = true;
   if (g.custoMedio !== null) i.custoMedio = Number(g.custoMedio);
   if (g.custoUltimaCompra !== null) i.custoUltimaCompra = Number(g.custoUltimaCompra);
+  if (g.fichaTecnica) i.fichaTecnica = g.fichaTecnica;
   return i;
 }
 
@@ -293,7 +296,14 @@ async function salvarGrade(trx: Trx, produtoId: string, d: DadosProduto) {
 
   for (const c of combinacoes) {
     const item = itensPorChave.get(chave(c))!;
-    const comuns = { ean: item.ean, custoAtual: item.custoAtual, valor: item.valor, valorManual: item.valorManual, ativo: item.ativo };
+    const comuns = {
+      ean: item.ean,
+      custoAtual: item.custoAtual,
+      valor: item.valor,
+      valorManual: item.valorManual,
+      ativo: item.ativo,
+      fichaTecnica: item.fichaTecnica ? JSON.stringify(item.fichaTecnica) : null,
+    };
     const existente = existentes.get(chave(c));
     if (existente) await trx.updateTable('estoqueProdutoGrade').set(comuns).where('id', '=', existente).execute();
     else await trx.insertInto('estoqueProdutoGrade').values({ ...comuns, produtoId, opcao1Id: c[0], opcao2Id: c[1] ?? null, estoque: 0 }).execute();
@@ -350,12 +360,16 @@ export async function definirAtivo(trx: Trx, ids: string[], ativo: boolean) {
 export async function excluirProdutos(trx: Trx, ids: string[]) {
   for (const id of ids) {
     const padrao = `%${id}%`;
-    const ficha = await trx
-      .selectFrom('estoqueProdutos')
-      .select('nome')
-      .where('id', 'not in', ids)
-      .where(sql<boolean>`ficha_tecnica::text like ${padrao}`)
-      .executeTakeFirst();
+    // Ficha do produto ou de uma variação dele (linha da grade)
+    const ficha =
+      (await trx.selectFrom('estoqueProdutos').select('nome').where('id', 'not in', ids).where(sql<boolean>`ficha_tecnica::text like ${padrao}`).executeTakeFirst()) ??
+      (await trx
+        .selectFrom('estoqueProdutoGrade as g')
+        .innerJoin('estoqueProdutos as p', 'p.id', 'g.produtoId')
+        .select('p.nome')
+        .where('g.produtoId', 'not in', ids)
+        .where(sql<boolean>`g.ficha_tecnica::text like ${padrao}`)
+        .executeTakeFirst());
     const os = await trx.selectFrom('ordensServico').select('numero').where(sql<boolean>`dados::text like ${padrao}`).executeTakeFirst();
     if (!ficha && !os) continue;
     const { nome } = await trx.selectFrom('estoqueProdutos').select('nome').where('id', '=', id).executeTakeFirstOrThrow();

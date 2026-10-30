@@ -913,6 +913,18 @@ try {
     const linhas = (comPreco.corpo as P).grade as (Item & { custoAtual?: number; valorManual?: boolean })[];
     assert.deepEqual([linhas[1].custoAtual, linhas[1].valor, linhas[1].valorManual], [60, 120, undefined]);
     assert.deepEqual([linhas[2].custoAtual, linhas[2].valor, linhas[2].valorManual], [undefined, 150, true]);
+    // Ficha técnica por variação: cada linha grava a sua; insumo de ficha de variação não pode ser excluído
+    const fichaDe = (q: number) => ({ rendimento: 1, nos: [{ id: 'i1', tipo: 'insumo', produtoId: coca.id, quantidade: q }] });
+    const comFicha = await chamar('PUT', `/produtos/${pai.id}`, tokA, {
+      ...corpoTenis,
+      grade: combinacoes.map((f, i) => (i === 0 ? { ...f, fichaTecnica: fichaDe(1) } : i === 3 ? { ...f, fichaTecnica: fichaDe(2.5) } : f)),
+    });
+    assert.equal(comFicha.status, 200, JSON.stringify(comFicha.corpo));
+    const fichas = ((comFicha.corpo as P).grade as (Item & { fichaTecnica?: { nos: { quantidade: number }[] } })[]).map((g) => g.fichaTecnica?.nos[0].quantidade);
+    assert.deepEqual(fichas, [1, undefined, undefined, 2.5], 'a ficha é de cada variação');
+    const excluirInsumo = await chamar('POST', '/produtos/excluir', tokA, { ids: [coca.id] });
+    assert.equal(excluirInsumo.status, 409, 'insumo da ficha de uma variação');
+    assert.match(excluirInsumo.corpo.erro, /ficha técnica de "TENIS"/);
     const outro = (await chamar('POST', '/produtos', tokA, { nome: 'BONÉ', valor: 30 })).corpo as P;
     assert.equal(outro.codigo, pai.codigo + 1);
 

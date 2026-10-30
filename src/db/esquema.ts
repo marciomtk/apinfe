@@ -841,6 +841,8 @@ export interface EstoqueProdutoGradeTabela extends ColunasTenant {
   custoMedio: DecimalNulo;
   custoUltimaCompra: DecimalNulo;
   ativo: Generated<boolean>;
+  /** Ficha técnica da variação (insumos e rendimento) */
+  fichaTecnica: ColumnType<unknown | null, string | null | undefined, string | null>;
 }
 
 export interface EstoqueProdutoVariacoesTabela extends ColunasTenant {

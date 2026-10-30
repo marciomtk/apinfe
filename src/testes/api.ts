@@ -925,8 +925,27 @@ try {
     const excluirInsumo = await chamar('POST', '/produtos/excluir', tokA, { ids: [coca.id] });
     assert.equal(excluirInsumo.status, 409, 'insumo da ficha de uma variação');
     assert.match(excluirInsumo.corpo.erro, /ficha técnica de "TENIS"/);
+    // Kit (combo): produto simples + uma variação (linha da grade) como itens próprios
+    const linha39Preto = linhas[3].id;
+    const corpoKit = { nome: 'COMBO ESPECIAL', formato: 'kit', valor: 230, kit: [{ produtoId: coca.id, quantidade: 1, valorUnitario: 6.5 }, { produtoId: pai.id, gradeId: linha39Preto, quantidade: 1, valorUnitario: 199.9 }] };
+    const combo = await chamar('POST', '/produtos', tokA, corpoKit);
+    assert.equal(combo.status, 201, JSON.stringify(combo.corpo));
+    assert.deepEqual(combo.corpo.kit.map((i: { gradeId: string | null }) => i.gradeId), [null, linha39Preto]);
+    assert.equal((await chamar('POST', '/produtos', tokA, { ...corpoKit, kit: [] })).status, 400, 'kit sem itens');
+    assert.equal((await chamar('POST', '/produtos', tokA, { ...corpoKit, kit: [{ produtoId: pai.id, quantidade: 1 }] })).status, 400, 'produto com variação precisa da variação');
+    assert.equal((await chamar('POST', '/produtos', tokA, { ...corpoKit, kit: [{ produtoId: combo.corpo.id, quantidade: 1 }] })).status, 400, 'kit dentro de kit');
+    const excluirDoKit = await chamar('POST', '/produtos/excluir', tokA, { ids: [pai.id] });
+    assert.equal(excluirDoKit.status, 409, 'produto que compõe um kit');
+    assert.match(excluirDoKit.corpo.erro, /composição do kit "COMBO ESPECIAL"/);
+    const semVariacaoDoKit = await chamar('PUT', `/produtos/${pai.id}`, tokA, {
+      ...corpoTenis,
+      variacoes: [corpoTenis.variacoes[0], { variacaoId: cor.id, opcoes: [op(cor, 'Azul')] }],
+      grade: combinacoes.filter((_, i) => i % 2 === 0),
+    });
+    assert.equal(semVariacaoDoKit.status, 409, 'variação que compõe o kit não sai da grade');
+    assert.equal((await chamar('POST', '/produtos/excluir', tokA, { ids: [combo.corpo.id] })).status, 200);
     const outro = (await chamar('POST', '/produtos', tokA, { nome: 'BONÉ', valor: 30 })).corpo as P;
-    assert.equal(outro.codigo, pai.codigo + 1);
+    assert.equal(outro.codigo, combo.corpo.codigo + 1, 'a sequência segue depois do kit (excluído não devolve o código)');
 
     // Opção e variação em uso não podem ser excluídas
     const semO38 = await chamar('PUT', `/estoque/variacoes/${tam.id}`, tokA, { descricao: 'Tamanho', opcoes: tam.opcoes.filter((o: { nome: string }) => o.nome !== '38') });

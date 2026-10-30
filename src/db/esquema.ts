@@ -818,6 +818,8 @@ export interface EstoqueProdutosTabela extends ColunasTenant {
   despesasVenda: DecimalNulo;
   controlaEstoque: Generated<boolean>;
   fichaTecnica: ColumnType<unknown | null, string | null | undefined, string | null>;
+  /** Kit: itens da composição (produto simples ou variação = linha da grade) */
+  kit: Json<unknown[]>;
   ncm: Generated<string>;
   cest: Generated<string>;
   cclasstrib: Generated<string>;

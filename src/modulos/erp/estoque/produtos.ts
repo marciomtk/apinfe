@@ -47,6 +47,14 @@ const zItemGrade = z.object({
   fichaTecnica: zFicha.nullish().transform((v) => v ?? null),
 });
 
+/** Item da composição do kit: produto simples ou uma variação (linha da grade) de produto com variação */
+const zItemKit = z.object({
+  produtoId: zUuid,
+  gradeId: zUuidNulo.default(null),
+  quantidade: z.coerce.number({ error: 'Quantidade inválida' }).positive('A quantidade precisa ser maior que zero'),
+  valorUnitario: zValor,
+});
+
 export const zProduto = z.object({
   nome: zObrigatorio(120),
   formato: z.enum(['simples', 'variacao', 'kit', 'materia-prima', 'uso-consumo']).default('simples'),
@@ -74,6 +82,7 @@ export const zProduto = z.object({
   conversoes: z.array(zConversao).max(50).default([]),
   variacoes: z.array(z.object({ variacaoId: zUuid, opcoes: z.array(zUuid).min(1, 'Escolha ao menos uma opção') })).max(2, 'Máximo de 2 variações').default([]),
   grade: z.array(zItemGrade).max(400, 'Máximo de 400 variações').default([]),
+  kit: z.array(zItemKit).max(100, 'Máximo de 100 itens no kit').default([]),
 });
 export type DadosProduto = z.infer<typeof zProduto>;
 
@@ -99,7 +108,7 @@ export const zSaldos = z
 const COLUNAS = [
   'id', 'codigo', 'nome', 'formato', 'valor', 'estoque', 'ativo', 'criadoEm', 'ean', 'unidade', 'categoriaId', 'marcaId', 'centroId',
   'custoMedio', 'custoUltimaCompra', 'custoAtual', 'metodoPreco', 'markup', 'margemDesejada', 'despesasVenda', 'controlaEstoque',
-  'fichaTecnica', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'fotos', 'descricao', 'conversaoAtiva', 'conversoes',
+  'fichaTecnica', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'fotos', 'descricao', 'conversaoAtiva', 'conversoes', 'kit',
 ] as const;
 const COLUNAS_GRADE = ['id', 'produtoId', 'opcao1Id', 'opcao2Id', 'ean', 'custoAtual', 'valor', 'valorManual', 'estoque', 'custoMedio', 'custoUltimaCompra', 'ativo', 'fichaTecnica'] as const;
 
@@ -147,6 +156,7 @@ function paraProduto(l: Linha, variacoes?: VariacaoDoProduto[], grade?: LinhaGra
   if ((l.fotos as unknown[]).length) p.fotos = l.fotos;
   if (l.conversaoAtiva) p.conversaoAtiva = true;
   if ((l.conversoes as unknown[]).length) p.conversoes = l.conversoes;
+  if (l.formato === 'kit') p.kit = l.kit;
   if (l.formato === 'variacao') {
     p.variacoes = variacoes ?? [];
     p.grade = (grade ?? []).map(paraItemGrade);
@@ -240,11 +250,35 @@ const dadosDoProduto = (d: DadosProduto) => ({
   descricao: d.descricao,
   conversaoAtiva: d.conversaoAtiva,
   conversoes: JSON.stringify(d.conversoes),
+  kit: JSON.stringify(d.kit),
 });
+
+/**
+ * Composição do kit: ao menos um item; cada um é um produto simples ou uma variação (linha da grade) de um
+ * produto com variação. Kit dentro de kit, matéria-prima e uso e consumo não entram; o kit não se contém.
+ */
+async function conferirKit(trx: Trx, id: string | null, kit: DadosProduto['kit']) {
+  if (!kit.length) throw requisicaoInvalida('Adicione ao menos um produto à composição do kit', { kit: 'Adicione ao menos um produto' });
+  const ids = [...new Set(kit.map((i) => i.produtoId))];
+  const produtos = await trx.selectFrom('estoqueProdutos').select(['id', 'nome', 'formato']).where('id', 'in', ids).execute();
+  const gradeIds = kit.map((i) => i.gradeId).filter((g): g is string => !!g);
+  const grade = gradeIds.length ? await trx.selectFrom('estoqueProdutoGrade').select(['id', 'produtoId']).where('id', 'in', gradeIds).execute() : [];
+  for (const [n, i] of kit.entries()) {
+    const p = produtos.find((x) => x.id === i.produtoId);
+    const campo = { [`kit.${n}.produtoId`]: 'Produto inválido' };
+    if (!p || i.produtoId === id) throw requisicaoInvalida('Produto da composição não encontrado', campo);
+    if (p.formato === 'simples' && i.gradeId) throw requisicaoInvalida(`"${p.nome}" não tem variações`, campo);
+    if (p.formato === 'variacao' && !grade.some((g) => g.id === i.gradeId && g.produtoId === p.id))
+      throw requisicaoInvalida(`Escolha a variação de "${p.nome}" no kit`, campo);
+    if (p.formato !== 'simples' && p.formato !== 'variacao') throw requisicaoInvalida(`"${p.nome}" não pode compor um kit: só produtos simples e com variação`, campo);
+  }
+}
 
 /** Cria ou atualiza o produto (e, com variação, a grade); devolve o produto como ficou */
 export async function salvarProduto(trx: Trx, id: string | null, d: DadosProduto) {
   if (d.formato !== 'variacao') d = { ...d, variacoes: [], grade: [] };
+  if (d.formato === 'kit') await conferirKit(trx, id, d.kit);
+  else d = { ...d, kit: [] };
   const dados = dadosDoProduto(d);
   const p = id
     ? await trx.updateTable('estoqueProdutos').set(dados).where('id', '=', id).returning('id').executeTakeFirst()
@@ -291,6 +325,11 @@ async function salvarGrade(trx: Trx, produtoId: string, d: DadosProduto) {
   const atuais = await trx.selectFrom('estoqueProdutoGrade').select(['id', 'opcao1Id', 'opcao2Id']).where('produtoId', '=', produtoId).execute();
   const validas = new Set(combinacoes.map(chave));
   const sairam = atuais.filter((g) => !validas.has(chave([g.opcao1Id, g.opcao2Id]))).map((g) => g.id);
+  // Variação que compõe um kit não pode sair da grade (o kit ficaria com um item que não existe)
+  for (const g of sairam) {
+    const kit = await trx.selectFrom('estoqueProdutos').select('nome').where(sql<boolean>`kit::text like ${`%${g}%`}`).executeTakeFirst();
+    if (kit) throw conflito(`Uma das variações que saíram está na composição do kit "${kit.nome}". Tire-a do kit antes.`);
+  }
   if (sairam.length) await trx.deleteFrom('estoqueProdutoGrade').where('id', 'in', sairam).execute();
   const existentes = new Map(atuais.filter((g) => !sairam.includes(g.id)).map((g) => [chave([g.opcao1Id, g.opcao2Id]), g.id]));
 
@@ -370,13 +409,16 @@ export async function excluirProdutos(trx: Trx, ids: string[]) {
         .where('g.produtoId', 'not in', ids)
         .where(sql<boolean>`g.ficha_tecnica::text like ${padrao}`)
         .executeTakeFirst());
+    const kit = await trx.selectFrom('estoqueProdutos').select('nome').where('id', 'not in', ids).where(sql<boolean>`kit::text like ${padrao}`).executeTakeFirst();
     const os = await trx.selectFrom('ordensServico').select('numero').where(sql<boolean>`dados::text like ${padrao}`).executeTakeFirst();
-    if (!ficha && !os) continue;
+    if (!ficha && !kit && !os) continue;
     const { nome } = await trx.selectFrom('estoqueProdutos').select('nome').where('id', '=', id).executeTakeFirstOrThrow();
     throw conflito(
       ficha
         ? `Não é possível excluir "${nome}": é insumo da ficha técnica de "${ficha.nome}". Inative se não quiser mais usar.`
-        : `Não é possível excluir "${nome}": está na ordem de serviço nº ${os!.numero}. Inative se não quiser mais usar.`,
+        : kit
+          ? `Não é possível excluir "${nome}": está na composição do kit "${kit.nome}". Inative se não quiser mais usar.`
+          : `Não é possível excluir "${nome}": está na ordem de serviço nº ${os!.numero}. Inative se não quiser mais usar.`,
     );
   }
   const removidos = await trx.deleteFrom('estoqueProdutos').where('id', 'in', ids).returning('id').execute();

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import type { Trx } from '../../../db/contexto.js';
-import { naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
+import { conflito, naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
 import { zObrigatorio, zTexto, zUuid } from '../../../core/http.js';
 import { limparHtml } from '../../../core/ia.js';
 
@@ -346,7 +346,25 @@ export async function definirAtivo(trx: Trx, ids: string[], ativo: boolean) {
 }
 
 /** Exclui os produtos (a grade vai junto); devolve os ids removidos */
+/** Em uso como insumo na ficha técnica de outro produto ou num item de ordem de serviço, o produto não pode ser excluído */
 export async function excluirProdutos(trx: Trx, ids: string[]) {
+  for (const id of ids) {
+    const padrao = `%${id}%`;
+    const ficha = await trx
+      .selectFrom('estoqueProdutos')
+      .select('nome')
+      .where('id', 'not in', ids)
+      .where(sql<boolean>`ficha_tecnica::text like ${padrao}`)
+      .executeTakeFirst();
+    const os = await trx.selectFrom('ordensServico').select('numero').where(sql<boolean>`dados::text like ${padrao}`).executeTakeFirst();
+    if (!ficha && !os) continue;
+    const { nome } = await trx.selectFrom('estoqueProdutos').select('nome').where('id', '=', id).executeTakeFirstOrThrow();
+    throw conflito(
+      ficha
+        ? `Não é possível excluir "${nome}": é insumo da ficha técnica de "${ficha.nome}". Inative se não quiser mais usar.`
+        : `Não é possível excluir "${nome}": está na ordem de serviço nº ${os!.numero}. Inative se não quiser mais usar.`,
+    );
+  }
   const removidos = await trx.deleteFrom('estoqueProdutos').where('id', 'in', ids).returning('id').execute();
   if (!removidos.length) throw naoEncontrado('Produto não encontrado');
   return removidos.map((r) => r.id);

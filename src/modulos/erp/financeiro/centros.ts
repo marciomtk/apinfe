@@ -5,8 +5,8 @@ import { conflito, naoEncontrado } from '../../../core/erros.js';
 import { zObrigatorio, zTexto } from '../../../core/http.js';
 
 /*
- * Centros de custo da empresa. Excluir um centro só limpa a referência nos lançamentos e rateios
- * (como na tela: o lançamento continua, sem centro de custo).
+ * Centros de custo da empresa. Em uso por lançamento, rateio ou produto, o centro não pode ser excluído
+ * (só inativado).
  */
 
 export const zCentro = z.object({
@@ -44,7 +44,15 @@ export async function salvarCentro(trx: Trx, id: string | null, d: z.infer<typeo
 }
 
 export async function excluirCentro(trx: Trx, id: string) {
-  // Lançamentos e rateios perdem a referência (on delete set null)
+  // Em uso por lançamento, rateio ou produto, não se exclui (só inativa)
+  const conta = async (tabela: 'lancamentos' | 'lancamentoRateios' | 'estoqueProdutos') =>
+    Number((await trx.selectFrom(tabela).select((eb) => eb.fn.countAll<string>().as('n')).where('centroId', '=', id).executeTakeFirstOrThrow()).n);
+  const lancamentos = (await conta('lancamentos')) + (await conta('lancamentoRateios'));
+  const produtos = await conta('estoqueProdutos');
+  if (lancamentos || produtos) {
+    const onde = [lancamentos && `${lancamentos} lançamento${lancamentos > 1 ? 's' : ''}`, produtos && `${produtos} produto${produtos > 1 ? 's' : ''}`].filter(Boolean).join(' e ');
+    throw conflito(`Não é possível excluir: o centro de custo está em uso em ${onde}. Inative se não quiser mais usar.`);
+  }
   const r = await trx.deleteFrom('centrosCusto').where('id', '=', id).executeTakeFirst();
   if (!r.numDeletedRows) throw naoEncontrado('Centro de custo não encontrado');
 }

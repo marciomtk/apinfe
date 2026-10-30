@@ -1253,7 +1253,7 @@ try {
     assert.equal((await chamar('POST', '/lancamentos', tokA, { ...base, categoriaId: receita })).status, 400, 'categoria de receita');
     assert.equal((await chamar('POST', '/lancamentos', tokA, { ...base, rateio: true, rateios: [{ categoriaId: cat('Aluguel'), valor: 30 }] })).status, 400, 'rateio incompleto');
 
-    // Centro de custo + rateio; excluir o centro limpa a referência
+    // Centro de custo + rateio; em uso, o centro não pode ser excluído
     const centro = await chamar('POST', '/centros-custo', tokA, { nome: 'Loja 1', codigo: 'L1' });
     assert.equal(centro.status, 201, JSON.stringify(centro.corpo));
     assert.equal((await chamar('POST', '/centros-custo', tokA, { nome: 'loja 1' })).status, 409);
@@ -1264,9 +1264,11 @@ try {
     assert.equal(rateado.status, 201, JSON.stringify(rateado.corpo));
     assert.equal(rateado.corpo.categoriaId, cat('Energia Elétrica'), 'categoria = 1ª linha do rateio');
     assert.deepEqual(rateado.corpo.rateios.map((r: { valor: number }) => r.valor), [70, 30]);
-    assert.equal((await chamar('DELETE', `/centros-custo/${centro.corpo.id}`, tokA)).status, 204);
-    const semCentro = (await chamar('GET', `/lancamentos/${rateado.corpo.id}`, tokA)).corpo;
-    assert.equal(semCentro.rateios[0].centroId, '');
+    assert.equal((await chamar('DELETE', `/centros-custo/${centro.corpo.id}`, tokA)).status, 409, 'centro em uso no rateio');
+    const comCentro = (await chamar('GET', `/lancamentos/${rateado.corpo.id}`, tokA)).corpo;
+    assert.equal(comCentro.rateios[0].centroId, centro.corpo.id);
+    const livre = await chamar('POST', '/centros-custo', tokA, { nome: 'Loja 2', codigo: 'L2' });
+    assert.equal((await chamar('DELETE', `/centros-custo/${livre.corpo.id}`, tokA)).status, 204, 'sem uso, exclui');
 
     // Período (vencimento das parcelas) e id gerado pelo front
     const outubro = (await chamar('GET', '/lancamentos?tipo=despesa&de=2026-10-01&ate=2026-10-31', tokA)).corpo as Lanc[];

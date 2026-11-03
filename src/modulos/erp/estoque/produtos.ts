@@ -7,7 +7,7 @@ import { limparHtml } from '../../../core/ia.js';
 
 /*
  * Produtos da empresa. O cadastro grava tudo do produto, menos o saldo e os custos das compras (custo médio e
- * custo da última compra), que mudam por /produtos/saldos (compras, movimentações e vendas, ainda no front).
+ * custo da última compra), que mudam pelas movimentações de estoque (movimentacoes.ts) e por /produtos/saldos (compras e vendas, ainda no front).
  * O código do produto é o sequencial da empresa (gerado pelo banco).
  *
  * Produto com variação: escolhe até 2 variações da empresa e, de cada uma, as opções que tem. Cada combinação
@@ -395,7 +395,7 @@ export async function definirAtivo(trx: Trx, ids: string[], ativo: boolean) {
 }
 
 /** Exclui os produtos (a grade vai junto); devolve os ids removidos */
-/** Em uso como insumo na ficha técnica de outro produto ou num item de ordem de serviço, o produto não pode ser excluído */
+/** Em uso como insumo na ficha técnica de outro produto, num kit, num item de ordem de serviço ou com movimentação de estoque, o produto não pode ser excluído */
 export async function excluirProdutos(trx: Trx, ids: string[]) {
   for (const id of ids) {
     const padrao = `%${id}%`;
@@ -411,14 +411,17 @@ export async function excluirProdutos(trx: Trx, ids: string[]) {
         .executeTakeFirst());
     const kit = await trx.selectFrom('estoqueProdutos').select('nome').where('id', 'not in', ids).where(sql<boolean>`kit::text like ${padrao}`).executeTakeFirst();
     const os = await trx.selectFrom('ordensServico').select('numero').where(sql<boolean>`dados::text like ${padrao}`).executeTakeFirst();
-    if (!ficha && !kit && !os) continue;
+    const mov = await trx.selectFrom('estoqueMovimentacoes').select('id').where('produtoId', '=', id).executeTakeFirst();
+    if (!ficha && !kit && !os && !mov) continue;
     const { nome } = await trx.selectFrom('estoqueProdutos').select('nome').where('id', '=', id).executeTakeFirstOrThrow();
     throw conflito(
       ficha
         ? `Não é possível excluir "${nome}": é insumo da ficha técnica de "${ficha.nome}". Inative se não quiser mais usar.`
         : kit
           ? `Não é possível excluir "${nome}": está na composição do kit "${kit.nome}". Inative se não quiser mais usar.`
-          : `Não é possível excluir "${nome}": está na ordem de serviço nº ${os!.numero}. Inative se não quiser mais usar.`,
+          : os
+            ? `Não é possível excluir "${nome}": está na ordem de serviço nº ${os.numero}. Inative se não quiser mais usar.`
+            : `Não é possível excluir "${nome}": tem movimentações de estoque. Inative se não quiser mais usar.`,
     );
   }
   const removidos = await trx.deleteFrom('estoqueProdutos').where('id', 'in', ids).returning('id').execute();

@@ -847,6 +847,19 @@ export interface EstoqueProdutoGradeTabela extends ColunasTenant {
   fichaTecnica: ColumnType<unknown | null, string | null | undefined, string | null>;
 }
 
+/** Movimentação manual de estoque: uma linha por produto; as salvas juntas dividem o grupoId */
+export interface EstoqueMovimentacoesTabela extends ColunasTenant {
+  grupoId: string;
+  tipo: 'entrada' | 'saida' | 'ajuste';
+  data: Data;
+  descricao: Generated<string>;
+  produtoId: string;
+  gradeId: string | null;
+  quantidade: Percentual;
+  custoAnterior: DecimalNulo;
+  custoNovo: DecimalNulo;
+}
+
 export interface EstoqueProdutoVariacoesTabela extends ColunasTenant {
   produtoId: string;
   posicao: number;
@@ -896,6 +909,7 @@ export interface Banco {
   estoqueProdutoVariacoes: EstoqueProdutoVariacoesTabela;
   estoqueProdutoOpcoes: EstoqueProdutoOpcoesTabela;
   estoqueProdutoGrade: EstoqueProdutoGradeTabela;
+  estoqueMovimentacoes: EstoqueMovimentacoesTabela;
   lancamentos: LancamentosTabela;
   lancamentoRateios: LancamentoRateiosTabela;
   lancamentoParcelas: LancamentoParcelasTabela;

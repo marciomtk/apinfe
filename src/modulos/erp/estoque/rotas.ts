@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { noTenant, validar, zUuid } from '../../../core/http.js';
 import { excluirNome, excluirUnidade, listarNomes, listarUnidades, salvarNome, salvarUnidade, zCategoria, zUnidade } from './cadastros.js';
 import { excluirVariacao, listarVariacoes, salvarVariacao, zVariacao } from './variacoes.js';
+import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zEdicao, zImportar, zMovimentacao } from './movimentacoes.js';
 import { atualizarParcial, atualizarSaldos, definirAtivo, excluirProdutos, listarProdutos, salvarProduto, zProduto, zProdutoParcial, zSaldos } from './produtos.js';
 
 const zIds = z.object({ ids: z.array(zUuid).min(1, 'Informe os produtos').max(1000) });
@@ -67,6 +68,30 @@ estoqueRotas.delete('/variacoes/:id', async (req, res) => {
   const id = validar(zUuid, req.params.id);
   await noTenant(req, (trx) => excluirVariacao(trx, id));
   res.sendStatus(204);
+});
+
+// Movimentações manuais (entrada/saída por produto e ajuste de custo médio): aplicam o efeito no saldo e
+// devolvem { movimentacoes, produtos } (os produtos alterados, para a tela atualizar o saldo)
+estoqueRotas.get('/movimentacoes', async (req, res) => {
+  res.json(await noTenant(req, (trx) => listarMovimentacoes(trx)));
+});
+estoqueRotas.post('/movimentacoes', async (req, res) => {
+  const d = validar(zMovimentacao, req.body);
+  res.status(201).json(await noTenant(req, (trx) => registrarMovimentacao(trx, d)));
+});
+// Registro das que ficavam só no navegador (o saldo não muda: já foi aplicado na época)
+estoqueRotas.post('/movimentacoes/importar', async (req, res) => {
+  const { movimentacoes } = validar(zImportar, req.body);
+  res.json(await noTenant(req, (trx) => importarMovimentacoes(trx, movimentacoes)));
+});
+estoqueRotas.put('/movimentacoes/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  const d = validar(zEdicao, req.body);
+  res.json(await noTenant(req, (trx) => editarMovimentacao(trx, id, d)));
+});
+estoqueRotas.delete('/movimentacoes/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  res.json(await noTenant(req, (trx) => excluirMovimentacao(trx, id)));
 });
 
 /** /api/produtos — produtos da empresa */

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { noTenant, validar, zUuid } from '../../../core/http.js';
 import { excluirNome, excluirUnidade, listarNomes, listarUnidades, salvarNome, salvarUnidade, zCategoria, zUnidade } from './cadastros.js';
 import { excluirVariacao, listarVariacoes, salvarVariacao, zVariacao } from './variacoes.js';
-import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zEdicao, zImportar, zMovimentacao } from './movimentacoes.js';
+import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zImportar, zMovimentacao } from './movimentacoes.js';
 import { atualizarParcial, atualizarSaldos, definirAtivo, excluirProdutos, listarProdutos, salvarProduto, zProduto, zProdutoParcial, zSaldos } from './produtos.js';
 
 const zIds = z.object({ ids: z.array(zUuid).min(1, 'Informe os produtos').max(1000) });
@@ -84,14 +84,15 @@ estoqueRotas.post('/movimentacoes/importar', async (req, res) => {
   const { movimentacoes } = validar(zImportar, req.body);
   res.json(await noTenant(req, (trx) => importarMovimentacoes(trx, movimentacoes)));
 });
-estoqueRotas.put('/movimentacoes/:id', async (req, res) => {
-  const id = validar(zUuid, req.params.id);
-  const d = validar(zEdicao, req.body);
-  res.json(await noTenant(req, (trx) => editarMovimentacao(trx, id, d)));
+// Editar e excluir valem para a movimentação inteira (o grupo de produtos lançados juntos)
+estoqueRotas.put('/movimentacoes/:grupoId', async (req, res) => {
+  const grupoId = validar(zUuid, req.params.grupoId);
+  const d = validar(zMovimentacao, req.body);
+  res.json(await noTenant(req, (trx) => editarMovimentacao(trx, grupoId, d)));
 });
-estoqueRotas.delete('/movimentacoes/:id', async (req, res) => {
-  const id = validar(zUuid, req.params.id);
-  res.json(await noTenant(req, (trx) => excluirMovimentacao(trx, id)));
+estoqueRotas.delete('/movimentacoes/:grupoId', async (req, res) => {
+  const grupoId = validar(zUuid, req.params.grupoId);
+  res.json(await noTenant(req, (trx) => excluirMovimentacao(trx, grupoId)));
 });
 
 /** /api/produtos — produtos da empresa */

@@ -7,8 +7,8 @@ import { atualizarSaldos, listarProdutos } from './produtos.js';
 
 /*
  * Movimentações manuais de estoque (a origem do saldo: o cadastro não dá saldo inicial). Uma linha por produto;
- * a "Nova movimentação" grava várias de uma vez (ex.: um balanço) com a mesma data/descrição e o mesmo grupoId,
- * e cada produto tem o seu tipo: entrada ou saída de quantidade. O custo médio não muda aqui (só pela entrada de
+ * a "Nova movimentação" grava várias de uma vez (ex.: um balanço) com a mesma data/descrição e o mesmo grupoId
+ * (a movimentação: editar e excluir valem para o grupo inteiro), e cada produto tem o seu tipo: entrada ou saída de quantidade. O custo médio não muda aqui (só pela entrada de
  * compra). Gravar, editar e excluir aplicam ou desfazem o efeito no saldo do produto (ou da linha da grade) na
  * mesma transação; a resposta traz os produtos alterados para a tela atualizar o saldo.
  */
@@ -26,8 +26,6 @@ const zItem = z.object({
 const zCabecalho = z.object({ data: zData, descricao: zTexto(1000) });
 
 export const zMovimentacao = zCabecalho.extend({ itens: z.array(zItem).min(1, 'Adicione ao menos um produto').max(1000) });
-/** Edição de uma linha: a data e a descrição, e o produto/tipo/quantidade dela */
-export const zEdicao = zCabecalho.extend(zItem.shape);
 
 type Linha = z.infer<typeof zItem>;
 
@@ -72,11 +70,10 @@ const resposta = async (trx: Trx, ids: string[], produtos: string[]) => ({
   produtos: await listarProdutos(trx, [...new Set(produtos)]),
 });
 
-/** "Concluir" da Nova movimentação: uma linha por produto, todas no mesmo grupo */
-export async function registrarMovimentacao(trx: Trx, d: z.infer<typeof zMovimentacao>) {
+/** Grava os itens no grupo (novo ou o da movimentação editada) e aplica cada um no saldo */
+async function gravarItens(trx: Trx, grupoId: string, d: z.infer<typeof zMovimentacao>) {
   const repetido = d.itens.find((it, i) => d.itens.findIndex((o) => o.produtoId === it.produtoId && o.gradeId === it.gradeId) !== i);
   if (repetido) throw requisicaoInvalida('O mesmo produto aparece mais de uma vez na movimentação');
-  const grupoId = randomUUID();
   const ids: string[] = [];
   for (const it of d.itens) {
     await conferirProduto(trx, it);
@@ -84,32 +81,41 @@ export async function registrarMovimentacao(trx: Trx, d: z.infer<typeof zMovimen
     await aplicar(trx, it, 1);
     ids.push(id);
   }
+  return ids;
+}
+
+/** "Concluir" da Nova movimentação: uma linha por produto, todas no mesmo grupo */
+export async function registrarMovimentacao(trx: Trx, d: z.infer<typeof zMovimentacao>) {
+  const ids = await gravarItens(trx, randomUUID(), d);
   return resposta(trx, ids, d.itens.map((i) => i.produtoId));
 }
 
-async function buscar(trx: Trx, id: string): Promise<Linha> {
-  const m = await trx.selectFrom('estoqueMovimentacoes').select(['tipo', 'produtoId', 'gradeId', 'quantidade']).where('id', '=', id).forUpdate().executeTakeFirst();
-  if (!m) throw naoEncontrado('Movimentação não encontrada');
-  return { ...m, tipo: m.tipo as Linha['tipo'], quantidade: Number(m.quantidade) };
+/** Linhas da movimentação (travadas até o fim da transação) */
+async function doGrupo(trx: Trx, grupoId: string): Promise<(Linha & { id: string })[]> {
+  const linhas = await trx.selectFrom('estoqueMovimentacoes').select(['id', 'tipo', 'produtoId', 'gradeId', 'quantidade']).where('grupoId', '=', grupoId).forUpdate().execute();
+  if (!linhas.length) throw naoEncontrado('Movimentação não encontrada');
+  return linhas.map((m) => ({ ...m, tipo: m.tipo as Linha['tipo'], quantidade: Number(m.quantidade) }));
 }
 
-/** "Editar": desfaz o efeito antigo e aplica o novo */
-export async function editarMovimentacao(trx: Trx, id: string, d: z.infer<typeof zEdicao>) {
-  const antiga = await buscar(trx, id);
-  const { data, descricao, ...nova } = d;
-  await conferirProduto(trx, nova);
-  await aplicar(trx, antiga, -1);
-  await trx.updateTable('estoqueMovimentacoes').set({ data, descricao, ...nova }).where('id', '=', id).execute();
-  await aplicar(trx, nova, 1);
-  return resposta(trx, [id], [antiga.produtoId, nova.produtoId]);
+/** Desfaz o efeito das linhas no saldo e apaga */
+async function desfazer(trx: Trx, linhas: (Linha & { id: string })[]) {
+  for (const l of linhas) await aplicar(trx, l, -1);
+  await trx.deleteFrom('estoqueMovimentacoes').where('id', 'in', linhas.map((l) => l.id)).execute();
 }
 
-/** "Excluir": remove e devolve o saldo */
-export async function excluirMovimentacao(trx: Trx, id: string) {
-  const m = await buscar(trx, id);
-  await aplicar(trx, m, -1);
-  await trx.deleteFrom('estoqueMovimentacoes').where('id', '=', id).execute();
-  return resposta(trx, [], [m.produtoId]);
+/** "Editar": a movimentação inteira (data, descrição e os produtos) — desfaz as linhas antigas e grava as novas no mesmo grupo */
+export async function editarMovimentacao(trx: Trx, grupoId: string, d: z.infer<typeof zMovimentacao>) {
+  const antigas = await doGrupo(trx, grupoId);
+  await desfazer(trx, antigas);
+  const ids = await gravarItens(trx, grupoId, d);
+  return resposta(trx, ids, [...antigas.map((l) => l.produtoId), ...d.itens.map((i) => i.produtoId)]);
+}
+
+/** "Excluir": remove a movimentação inteira e devolve o saldo */
+export async function excluirMovimentacao(trx: Trx, grupoId: string) {
+  const linhas = await doGrupo(trx, grupoId);
+  await desfazer(trx, linhas);
+  return resposta(trx, [], linhas.map((l) => l.produtoId));
 }
 
 /* ---------- Importação das que estavam só no navegador ---------- */

@@ -1011,12 +1011,14 @@ try {
     assert.deepEqual(restantes.map((p) => [p.nome, p.ativo]), [['BONÉ', true], ['COCA LATA', false]]);
   });
 
-  await passo('ERP: movimentações manuais de estoque (entrada/saída por produto, saldo na mesma transação, editar/excluir desfazem; sem ajuste de custo)', async () => {
-    type Mov = { id: string; grupoId: string; tipo: string; produtoId: string; quantidade: number; produtoNome: string };
-    type R = { movimentacoes: Mov[]; produtos: { id: string; estoque: number; custoMedio?: number }[] };
+  await passo('ERP: movimentações manuais de estoque (entrada/saída por produto, saldo na mesma transação; editar/excluir a movimentação inteira desfazem)', async () => {
+    type Mov = { id: string; grupoId: string; tipo: string; produtoId: string; quantidade: number; produtoNome: string; descricao: string };
+    type R = { movimentacoes: Mov[]; produtos: { id: string; estoque: number }[] };
     const farinha = (await chamar('POST', '/produtos', tokA, { nome: 'FARINHA', formato: 'materia-prima' })).corpo as { id: string };
     const acucar = (await chamar('POST', '/produtos', tokA, { nome: 'AÇÚCAR', formato: 'materia-prima' })).corpo as { id: string };
-    const saldo = (r: R, id: string) => r.produtos.find((p) => p.id === id)!;
+    const sal = (await chamar('POST', '/produtos', tokA, { nome: 'SAL', formato: 'materia-prima' })).corpo as { id: string };
+    const saldo = (r: R, id: string) => r.produtos.find((p) => p.id === id)!.estoque;
+    const estoque = async (id: string) => ((await chamar('GET', '/produtos', tokA)).corpo as { id: string; estoque: number }[]).find((p) => p.id === id)!.estoque;
 
     // Balanço: um produto entra e outro sai na mesma movimentação
     const bal = await chamar('POST', '/estoque/movimentacoes', tokA, {
@@ -1030,9 +1032,9 @@ try {
     assert.equal(bal.status, 201, JSON.stringify(bal.corpo));
     const r = bal.corpo as R;
     assert.equal(r.movimentacoes.length, 2);
-    assert.equal(new Set(r.movimentacoes.map((m) => m.grupoId)).size, 1, 'mesmo grupo');
-    assert.deepEqual([saldo(r, farinha.id).estoque, saldo(r, acucar.id).estoque], [10, -2.5]);
-    const entrada = r.movimentacoes.find((m) => m.produtoId === farinha.id)!;
+    const grupo = r.movimentacoes[0].grupoId;
+    assert.ok(r.movimentacoes.every((m) => m.grupoId === grupo), 'mesmo grupo');
+    assert.deepEqual([saldo(r, farinha.id), saldo(r, acucar.id)], [10, -2.5]);
 
     // Validação: quantidade, ajuste de custo não existe, produto repetido
     assert.equal((await chamar('POST', '/estoque/movimentacoes', tokA, { data: '2026-11-01', itens: [{ produtoId: farinha.id, tipo: 'entrada', quantidade: 0 }] })).status, 400);
@@ -1043,25 +1045,35 @@ try {
     });
     assert.equal(repetido.status, 400);
 
-    // Editar: entrada de 10 vira saída de 3 → saldo -3
-    const ed = await chamar('PUT', `/estoque/movimentacoes/${entrada.id}`, tokA, { data: '2026-11-01', descricao: 'Corrigido', produtoId: farinha.id, tipo: 'saida', quantidade: 3 });
+    // Editar a movimentação inteira: farinha vira saída de 3, sai o açúcar, entra o sal
+    const ed = await chamar('PUT', `/estoque/movimentacoes/${grupo}`, tokA, {
+      data: '2026-11-02',
+      descricao: 'Corrigido',
+      itens: [
+        { produtoId: farinha.id, tipo: 'saida', quantidade: 3 },
+        { produtoId: sal.id, tipo: 'entrada', quantidade: 4 },
+      ],
+    });
     assert.equal(ed.status, 200, JSON.stringify(ed.corpo));
-    assert.equal(saldo(ed.corpo as R, farinha.id).estoque, -3);
+    const re = ed.corpo as R;
+    assert.ok(re.movimentacoes.every((m) => m.grupoId === grupo && m.descricao === 'Corrigido'));
+    assert.deepEqual([saldo(re, farinha.id), saldo(re, acucar.id), saldo(re, sal.id)], [-3, 0, 4], 'o açúcar volta ao saldo de antes');
 
     // Lista e isolamento
     const lista = (await chamar('GET', '/estoque/movimentacoes', tokA)).corpo as Mov[];
-    assert.equal(lista.length, 2);
-    assert.equal(lista.find((m) => m.id === entrada.id)!.produtoNome, 'FARINHA');
+    assert.deepEqual(lista.map((m) => m.produtoNome).sort(), ['FARINHA', 'SAL']);
     assert.deepEqual((await chamar('GET', '/estoque/movimentacoes', tokB)).corpo, []);
-    assert.equal((await chamar('DELETE', `/estoque/movimentacoes/${entrada.id}`, tokB)).status, 404);
+    assert.equal((await chamar('DELETE', `/estoque/movimentacoes/${grupo}`, tokB)).status, 404);
 
     // Produto com movimentação não é excluído
-    const excl = await chamar('POST', '/produtos/excluir', tokA, { ids: [acucar.id] });
+    const excl = await chamar('POST', '/produtos/excluir', tokA, { ids: [sal.id] });
     assert.equal(excl.status, 409);
     assert.match(excl.corpo.erro, /movimentações de estoque/);
 
-    // Excluir desfaz: a saída de 3 volta
-    assert.equal(saldo((await chamar('DELETE', `/estoque/movimentacoes/${entrada.id}`, tokA)).corpo as R, farinha.id).estoque, 0);
+    // Excluir a movimentação desfaz tudo
+    const del = (await chamar('DELETE', `/estoque/movimentacoes/${grupo}`, tokA)).corpo as R;
+    assert.deepEqual([saldo(del, farinha.id), saldo(del, sal.id)], [0, 0]);
+    assert.deepEqual((await chamar('GET', '/estoque/movimentacoes', tokA)).corpo, []);
 
     // Importação do navegador: registra sem mexer no saldo; repetida é ignorada
     const antiga = { id: randomUUID(), grupoId: randomUUID(), tipo: 'entrada', data: '2026-10-01', descricao: '', produtoId: acucar.id, quantidade: 5 };
@@ -1070,8 +1082,7 @@ try {
     });
     assert.deepEqual(imp.corpo, { importadas: 1 }, 'a de produto inexistente e o ajuste de custo antigo ficam de fora');
     assert.deepEqual((await chamar('POST', '/estoque/movimentacoes/importar', tokA, { movimentacoes: [antiga] })).corpo, { importadas: 0 });
-    const prods = (await chamar('GET', '/produtos', tokA)).corpo as { id: string; estoque: number }[];
-    assert.equal(prods.find((p) => p.id === acucar.id)!.estoque, -2.5, 'importar não muda o saldo');
+    assert.equal(await estoque(acucar.id), 0, 'importar não muda o saldo');
   });
 
   await passo('ERP: usuários e perfis de acesso (só administrador; limite do plano; sempre um administrador)', async () => {

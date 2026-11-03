@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { noTenant, validar, zUuid } from '../../../core/http.js';
 import { excluirNome, excluirUnidade, listarNomes, listarUnidades, salvarNome, salvarUnidade, zCategoria, zUnidade } from './cadastros.js';
 import { excluirVariacao, listarVariacoes, salvarVariacao, zVariacao } from './variacoes.js';
+import { excluirModelo, listarModelos, salvarModelo, zModeloEtiqueta } from './etiquetas.js';
 import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zImportar, zMovimentacao } from './movimentacoes.js';
 import { atualizarParcial, atualizarPrecos, atualizarSaldos, definirAtivo, excluirProdutos, listarProdutos, salvarProduto, zPrecos, zProduto, zProdutoParcial, zSaldos } from './produtos.js';
 
@@ -93,6 +94,25 @@ estoqueRotas.put('/movimentacoes/:grupoId', async (req, res) => {
 estoqueRotas.delete('/movimentacoes/:grupoId', async (req, res) => {
   const grupoId = validar(zUuid, req.params.grupoId);
   res.json(await noTenant(req, (trx) => excluirMovimentacao(trx, grupoId)));
+});
+
+// Modelos de etiqueta de produto (folha, etiqueta e o desenho dos campos)
+estoqueRotas.get('/etiquetas-modelos', async (req, res) => {
+  res.json(await noTenant(req, listarModelos));
+});
+estoqueRotas.post('/etiquetas-modelos', async (req, res) => {
+  const d = validar(zModeloEtiqueta, req.body);
+  res.status(201).json(await noTenant(req, (trx) => salvarModelo(trx, null, d)));
+});
+estoqueRotas.put('/etiquetas-modelos/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  const d = validar(zModeloEtiqueta, req.body);
+  res.json(await noTenant(req, (trx) => salvarModelo(trx, id, d)));
+});
+estoqueRotas.delete('/etiquetas-modelos/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  await noTenant(req, (trx) => excluirModelo(trx, id));
+  res.sendStatus(204);
 });
 
 /** /api/produtos — produtos da empresa */

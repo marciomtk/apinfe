@@ -1098,6 +1098,38 @@ try {
     assert.equal(await estoque(acucar.id), 0, 'importar não muda o saldo');
   });
 
+  await passo('ERP: modelos de etiqueta (medidas, campos posicionados, cabe na folha, isolamento)', async () => {
+    const corpo = {
+      descricao: 'Gôndola 50x30',
+      folhaLargura: 210,
+      folhaAltura: 297,
+      etiquetaLargura: 50,
+      etiquetaAltura: 30,
+      espacoHorizontal: 2,
+      espacoVertical: 0,
+      margemSuperior: 10,
+      margemEsquerda: 5,
+      campos: [
+        { campo: 'descricao', x: 2, y: 2, largura: 46, fonte: 9, estilo: 'negrito', alinhamento: 'centro' },
+        { campo: 'preco', x: 2, y: 20, largura: 46, fonte: 14, estilo: 'negrito', alinhamento: 'direita' },
+        { campo: 'label1', x: 2, y: 26, largura: 46, fonte: 6, estilo: 'italico', alinhamento: 'esquerda', texto: 'Loja Teste' },
+      ],
+    };
+    const novo = await chamar('POST', '/estoque/etiquetas-modelos', tokA, corpo);
+    assert.equal(novo.status, 201, JSON.stringify(novo.corpo));
+    assert.equal(novo.corpo.etiquetaLargura, 50);
+    assert.equal(novo.corpo.campos.length, 3);
+    assert.equal((await chamar('POST', '/estoque/etiquetas-modelos', tokA, corpo)).status, 409, 'descrição repetida');
+    assert.equal((await chamar('POST', '/estoque/etiquetas-modelos', tokA, { ...corpo, descricao: 'Grande', etiquetaLargura: 300 })).status, 400, 'não cabe na folha');
+    assert.equal((await chamar('POST', '/estoque/etiquetas-modelos', tokA, { ...corpo, descricao: 'Fora', campos: [{ ...corpo.campos[0], x: 80 }] })).status, 400, 'campo fora');
+    const ed = await chamar('PUT', `/estoque/etiquetas-modelos/${novo.corpo.id}`, tokA, { ...corpo, descricao: 'Gôndola 50x30 (editado)' });
+    assert.equal(ed.corpo.descricao, 'Gôndola 50x30 (editado)');
+    assert.deepEqual((await chamar('GET', '/estoque/etiquetas-modelos', tokB)).corpo, [], 'outra empresa não vê');
+    assert.equal((await chamar('DELETE', `/estoque/etiquetas-modelos/${novo.corpo.id}`, tokB)).status, 404);
+    assert.equal((await chamar('DELETE', `/estoque/etiquetas-modelos/${novo.corpo.id}`, tokA)).status, 204);
+    assert.deepEqual((await chamar('GET', '/estoque/etiquetas-modelos', tokA)).corpo, []);
+  });
+
   await passo('ERP: usuários e perfis de acesso (só administrador; limite do plano; sempre um administrador)', async () => {
     const perfis = (await chamar('GET', '/usuarios/perfis', tokA)).corpo as { id: string; nome: string; administrador: boolean; usuarios: number }[];
     assert.deepEqual(perfis.map((p) => p.nome), ['Administrador'], 'empresa nova: só o perfil Administrador');

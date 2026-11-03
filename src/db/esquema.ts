@@ -847,6 +847,21 @@ export interface EstoqueProdutoGradeTabela extends ColunasTenant {
   fichaTecnica: ColumnType<unknown | null, string | null | undefined, string | null>;
 }
 
+/** Modelo de etiqueta de produto: folha, etiqueta, espaçamento e margens (mm) e o desenho dos campos */
+export interface EtiquetaModelosTabela extends ColunasTenant {
+  descricao: string;
+  folhaLargura: Decimal;
+  folhaAltura: Decimal;
+  etiquetaLargura: Decimal;
+  etiquetaAltura: Decimal;
+  espacoHorizontal: Percentual;
+  espacoVertical: Percentual;
+  margemSuperior: Percentual;
+  margemEsquerda: Percentual;
+  campos: Json<unknown[]>;
+  ativo: Generated<boolean>;
+}
+
 /** Movimentação manual de estoque: uma linha por produto; as salvas juntas dividem o grupoId */
 export interface EstoqueMovimentacoesTabela extends ColunasTenant {
   grupoId: string;
@@ -908,6 +923,7 @@ export interface Banco {
   estoqueProdutoOpcoes: EstoqueProdutoOpcoesTabela;
   estoqueProdutoGrade: EstoqueProdutoGradeTabela;
   estoqueMovimentacoes: EstoqueMovimentacoesTabela;
+  etiquetaModelos: EtiquetaModelosTabela;
   lancamentos: LancamentosTabela;
   lancamentoRateios: LancamentoRateiosTabela;
   lancamentoParcelas: LancamentoParcelasTabela;

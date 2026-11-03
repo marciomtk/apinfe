@@ -359,7 +359,10 @@ export interface CobrancasTabela extends ColunasTenant {
 /** Logo da empresa (PNG recortado); fora de tenants para não pesar o log */
 export interface EmpresasMarcaTabela {
   empresaId: string;
-  imagem: Buffer;
+  /** Logo do sistema (quadrada); opcional desde que existe a da etiqueta */
+  imagem: Buffer | null;
+  /** Logo da etiqueta de produto (PNG no formato dela, em geral preto e branco) */
+  imagemEtiqueta: ColumnType<Buffer | null, Buffer | null | undefined, Buffer | null>;
   tipo: Generated<'image/png'>;
   atualizadoEm: Generated<Date>;
   atualizadoPor: string | null;

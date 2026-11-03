@@ -527,8 +527,17 @@ try {
     );
     assert.equal(logMarca.usuarioLogin, 'adm.a');
     assert.ok(!JSON.stringify(logMarca.depois).includes('iVBOR'), 'o log não guarda a imagem');
+    // Logo da etiqueta: no formato da imagem (retangular), separada da logo do sistema
+    assert.equal((await chamar('PUT', '/empresa/marca-etiqueta', tokA, { imagem: png(300, 120) })).status, 204, 'retangular é aceita');
+    assert.match((await chamar('GET', '/empresa/marca-etiqueta', tokA)).corpo.imagem, /^data:image\/png;base64,iVBOR/);
+    assert.equal((await chamar('GET', '/empresa/marca-etiqueta', tokB2)).corpo.imagem, null, 'outra empresa não vê');
+    assert.equal((await chamar('PUT', '/empresa/marca-etiqueta', tokA, { imagem: png(1200, 300) })).status, 400, 'acima de 1000 px');
+    // Excluir a logo do sistema não apaga a da etiqueta (e vice-versa)
     assert.equal((await chamar('DELETE', '/empresa/marca', tokA)).status, 204);
     assert.equal((await chamar('GET', '/empresa/marca', tokA)).corpo.imagem, null);
+    assert.notEqual((await chamar('GET', '/empresa/marca-etiqueta', tokA)).corpo.imagem, null, 'a logo da etiqueta continua');
+    assert.equal((await chamar('DELETE', '/empresa/marca-etiqueta', tokA)).status, 204);
+    assert.equal((await chamar('GET', '/empresa/marca-etiqueta', tokA)).corpo.imagem, null);
 
     // Avatar do usuário: menor (64 a 256 px), só o próprio
     assert.equal((await chamar('PUT', '/minha-conta/avatar', tokA, { imagem: png(512, 512) })).status, 400, 'avatar acima de 256 px');

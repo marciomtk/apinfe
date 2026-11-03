@@ -176,7 +176,7 @@ export async function executarEnvio(trx: Trx, id: string, manual: boolean) {
     const empresa = await trx.selectFrom('tenants').select(['razaoSocial', 'nome', 'documento']).executeTakeFirst();
     // Logotipo da empresa no cabeçalho do PDF (mesmo da impressão da tela)
     const marca = await trx.selectFrom('empresasMarca').select(['imagem', 'tipo']).executeTakeFirst();
-    const logo = marca ? `data:${marca.tipo};base64,${marca.imagem.toString('base64')}` : null;
+    const logo = marca?.imagem ? `data:${marca.tipo};base64,${marca.imagem.toString('base64')}` : null;
     const hoje = hojeBrasilia();
     const anexos: { nome: string; conteudo: Buffer }[] = [];
     const nomes: string[] = [];

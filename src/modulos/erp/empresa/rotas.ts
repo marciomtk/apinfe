@@ -5,7 +5,7 @@ import { exigirAdministrador } from '../../../core/auth/middleware.js';
 import { naoAutenticado, requisicaoInvalida } from '../../../core/erros.js';
 import { noTenant, validar, zData, zEmail, zObrigatorio, zTexto } from '../../../core/http.js';
 import { assumirUsuario, comPlataforma, type Trx } from '../../../db/contexto.js';
-import { pngQuadrado } from '../../../core/imagens.js';
+import { pngLivre, pngQuadrado } from '../../../core/imagens.js';
 
 /**
  * /api/empresa — "Configurar dados da empresa" no ERP: a empresa do usuário logado.
@@ -158,7 +158,7 @@ empresaRotas.put('/', exigirAdministrador, async (req, res) => {
 /* ---------- Marca da empresa (logo na barra superior) ---------- */
 
 /** Log da troca da marca sem a imagem (a tabela não tem o log automático) */
-async function logMarca(trx: Trx, usuarioId: string, tenantId: string, acao: 'alteracao' | 'exclusao') {
+async function logMarca(trx: Trx, usuarioId: string, tenantId: string, acao: 'alteracao' | 'exclusao', qual: 'Marca da empresa' | 'Logo da etiqueta' = 'Marca da empresa') {
   const u = await trx.selectFrom('usuarios').select(['nome', 'usuario']).where('id', '=', usuarioId).executeTakeFirst();
   await trx
     .insertInto('logs')
@@ -171,8 +171,8 @@ async function logMarca(trx: Trx, usuarioId: string, tenantId: string, acao: 'al
       acao,
       entidade: 'empresas_marca',
       registroId: tenantId,
-      registroDescricao: 'Marca da empresa',
-      depois: acao === 'alteracao' ? JSON.stringify({ marca: 'alterada' }) : null,
+      registroDescricao: qual,
+      depois: acao === 'alteracao' ? JSON.stringify(qual === 'Marca da empresa' ? { marca: 'alterada' } : { logoEtiqueta: 'alterada' }) : null,
     })
     .execute();
 }
@@ -181,7 +181,7 @@ async function logMarca(trx: Trx, usuarioId: string, tenantId: string, acao: 'al
 empresaRotas.get('/marca', async (req, res) => {
   const m = await noTenant(req, (trx) => trx.selectFrom('empresasMarca').select(['imagem', 'tipo', 'atualizadoEm']).executeTakeFirst());
   res.setHeader('Cache-Control', 'private, no-cache');
-  res.json(m ? { imagem: `data:${m.tipo};base64,${m.imagem.toString('base64')}`, atualizadoEm: m.atualizadoEm } : { imagem: null, atualizadoEm: null });
+  res.json(m?.imagem ? { imagem: `data:${m.tipo};base64,${m.imagem.toString('base64')}`, atualizadoEm: m.atualizadoEm } : { imagem: null, atualizadoEm: null });
 });
 
 // PUT /api/empresa/marca { imagem: 'data:image/png;base64,…' } → só o administrador
@@ -202,13 +202,56 @@ empresaRotas.put('/marca', exigirAdministrador, async (req, res) => {
   res.sendStatus(204);
 });
 
-// DELETE /api/empresa/marca → só o administrador
+/** Tira uma das imagens; a linha sai quando as duas ficam vazias */
+async function tirarImagem(trx: Trx, tenantId: string, coluna: 'imagem' | 'imagemEtiqueta') {
+  const r = await trx.updateTable('empresasMarca').set({ [coluna]: null }).where('empresaId', '=', tenantId).where(coluna, 'is not', null).executeTakeFirst();
+  await trx.deleteFrom('empresasMarca').where('empresaId', '=', tenantId).where('imagem', 'is', null).where('imagemEtiqueta', 'is', null).execute();
+  return Number(r.numUpdatedRows) > 0;
+}
+
+// DELETE /api/empresa/marca → só o administrador (a logo da etiqueta continua)
 empresaRotas.delete('/marca', exigirAdministrador, async (req, res) => {
   const u = req.usuario!;
   if (u.escopo !== 'tenant') throw naoAutenticado();
   await noTenant(req, async (trx) => {
-    const r = await trx.deleteFrom('empresasMarca').where('empresaId', '=', u.tenantId).executeTakeFirst();
-    if (r.numDeletedRows) await logMarca(trx, u.id, u.tenantId, 'exclusao');
+    if (await tirarImagem(trx, u.tenantId, 'imagem')) await logMarca(trx, u.id, u.tenantId, 'exclusao');
+  });
+  res.sendStatus(204);
+});
+
+/* ---------- Logo da etiqueta (imagem das etiquetas de produto; em geral preto e branco) ---------- */
+
+// GET /api/empresa/marca-etiqueta → { imagem: data URL | null }
+empresaRotas.get('/marca-etiqueta', async (req, res) => {
+  const m = await noTenant(req, (trx) => trx.selectFrom('empresasMarca').select(['imagemEtiqueta', 'atualizadoEm']).executeTakeFirst());
+  res.setHeader('Cache-Control', 'private, no-cache');
+  res.json(m?.imagemEtiqueta ? { imagem: `data:image/png;base64,${m.imagemEtiqueta.toString('base64')}`, atualizadoEm: m.atualizadoEm } : { imagem: null, atualizadoEm: null });
+});
+
+// PUT /api/empresa/marca-etiqueta { imagem: 'data:image/png;base64,…' } → só o administrador
+empresaRotas.put('/marca-etiqueta', exigirAdministrador, async (req, res) => {
+  const { imagem } = validar(z.object({ imagem: z.string({ error: 'Envie a imagem' }).max(800_000, 'Imagem grande demais') }), req.body);
+  // PNG no formato da imagem (sem recorte quadrado), reduzido no navegador: até 1000 px e 500 KB
+  const bytes = pngLivre(imagem, { ladoMin: 8, ladoMax: 1000, bytesMax: 500 * 1024 });
+  const u = req.usuario!;
+  if (u.escopo !== 'tenant') throw naoAutenticado();
+  await noTenant(req, async (trx) => {
+    await trx
+      .insertInto('empresasMarca')
+      .values({ empresaId: u.tenantId, imagem: null, imagemEtiqueta: bytes, atualizadoPor: u.id })
+      .onConflict((oc) => oc.column('empresaId').doUpdateSet({ imagemEtiqueta: bytes, atualizadoEm: new Date(), atualizadoPor: u.id }))
+      .execute();
+    await logMarca(trx, u.id, u.tenantId, 'alteracao', 'Logo da etiqueta');
+  });
+  res.sendStatus(204);
+});
+
+// DELETE /api/empresa/marca-etiqueta → só o administrador (a logo do sistema continua)
+empresaRotas.delete('/marca-etiqueta', exigirAdministrador, async (req, res) => {
+  const u = req.usuario!;
+  if (u.escopo !== 'tenant') throw naoAutenticado();
+  await noTenant(req, async (trx) => {
+    if (await tirarImagem(trx, u.tenantId, 'imagemEtiqueta')) await logMarca(trx, u.id, u.tenantId, 'exclusao', 'Logo da etiqueta');
   });
   res.sendStatus(204);
 });

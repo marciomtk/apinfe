@@ -13,7 +13,7 @@ import { zObrigatorio, zTexto } from '../../../core/http.js';
 const zMm = (rotulo: string, min = 0) => z.coerce.number({ error: `${rotulo} inválida` }).min(min, `${rotulo} inválida`).max(2000, `${rotulo} inválida`);
 
 const zCampo = z.object({
-  campo: z.enum(['sku', 'barra', 'barraSemNumero', 'unidade', 'descricao', 'preco', 'label1', 'label2']),
+  campo: z.enum(['sku', 'barra', 'barraSemNumero', 'unidade', 'descricao', 'preco', 'label1', 'label2', 'logo']),
   x: z.coerce.number().min(0),
   y: z.coerce.number().min(0),
   largura: z.coerce.number().positive(),
@@ -35,7 +35,7 @@ export const zModeloEtiqueta = z
     espacoVertical: zMm('Espaçamento').default(0),
     margemSuperior: zMm('Margem').default(0),
     margemEsquerda: zMm('Margem').default(0),
-    campos: z.array(zCampo).max(8).default([]),
+    campos: z.array(zCampo).max(9).default([]),
     ativo: z.boolean().default(true),
   })
   .superRefine((m, ctx) => {

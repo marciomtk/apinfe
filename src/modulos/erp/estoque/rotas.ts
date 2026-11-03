@@ -4,7 +4,7 @@ import { noTenant, validar, zUuid } from '../../../core/http.js';
 import { excluirNome, excluirUnidade, listarNomes, listarUnidades, salvarNome, salvarUnidade, zCategoria, zUnidade } from './cadastros.js';
 import { excluirVariacao, listarVariacoes, salvarVariacao, zVariacao } from './variacoes.js';
 import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zImportar, zMovimentacao } from './movimentacoes.js';
-import { atualizarParcial, atualizarSaldos, definirAtivo, excluirProdutos, listarProdutos, salvarProduto, zProduto, zProdutoParcial, zSaldos } from './produtos.js';
+import { atualizarParcial, atualizarPrecos, atualizarSaldos, definirAtivo, excluirProdutos, listarProdutos, salvarProduto, zPrecos, zProduto, zProdutoParcial, zSaldos } from './produtos.js';
 
 const zIds = z.object({ ids: z.array(zUuid).min(1, 'Informe os produtos').max(1000) });
 
@@ -112,6 +112,12 @@ produtosRotas.post('/', async (req, res) => {
 produtosRotas.post('/saldos', async (req, res) => {
   const itens = validar(zSaldos, req.body);
   res.json(await noTenant(req, (trx) => atualizarSaldos(trx, itens)));
+});
+
+// Atualizar preço de venda em lote: [{ id, gradeId?, valor, custoAtual?, metodoPreco?, markup?, margemDesejada?, valorManual? }]
+produtosRotas.post('/precos', async (req, res) => {
+  const itens = validar(zPrecos, req.body);
+  res.json(await noTenant(req, (trx) => atualizarPrecos(trx, itens)));
 });
 
 produtosRotas.post('/ativo', async (req, res) => {

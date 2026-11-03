@@ -991,6 +991,19 @@ try {
     const saldos = await chamar('POST', '/produtos/saldos', tokA, [{ id: coca.id, estoque: -2.5, custoMedio: 3.1, custoUltimaCompra: 3.2 }, { id: coca.id, estoque: 1 }]);
     assert.equal(saldos.status, 200, JSON.stringify(saldos.corpo));
     assert.deepEqual([saldos.corpo[0].estoque, saldos.corpo[0].custoMedio, saldos.corpo[0].custoUltimaCompra], [-1.5, 3.1, 3.2]);
+    // Atualizar preço de venda em lote: preço, custo e markup do produto; preço próprio na linha da grade
+    const precos = await chamar('POST', '/produtos/precos', tokA, [
+      { id: coca.id, valor: 7.9, custoAtual: 3.1, metodoPreco: 'markup', markup: 154.84, margemDesejada: null },
+      { id: pai.id, gradeId: azul38.id, valor: 219.9, valorManual: true },
+    ]);
+    assert.equal(precos.status, 200, JSON.stringify(precos.corpo));
+    const cocaP = (precos.corpo as P[]).find((p) => p.id === coca.id)! as P & { valor: number; markup?: number; custoAtual?: number; metodoPreco?: string };
+    assert.deepEqual([cocaP.valor, cocaP.custoAtual, cocaP.metodoPreco, cocaP.markup], [7.9, 3.1, 'markup', 154.84]);
+    const linhaP = ((precos.corpo as P[]).find((p) => p.id === pai.id)!.grade as (Item & { valorManual?: boolean })[]).find((g) => g.id === azul38.id)!;
+    assert.deepEqual([linhaP.valor, linhaP.valorManual], [219.9, true]);
+    assert.equal((await chamar('POST', '/produtos/precos', tokA, [{ id: coca.id, valor: -1 }])).status, 400, 'preço negativo');
+    assert.equal((await chamar('POST', '/produtos/precos', tokB, [{ id: coca.id, valor: 1 }])).status, 404, 'outra empresa não altera');
+
     // Edição parcial (conversão de unidade criada na compra)
     const parcial = await chamar('PATCH', `/produtos/${coca.id}`, tokA, { conversaoAtiva: true, conversoes: [{ id: 'c1', unidadeCompra: 'Caixa (CX)', fator: 12 }] });
     assert.equal(parcial.corpo.conversoes[0].fator, 12);

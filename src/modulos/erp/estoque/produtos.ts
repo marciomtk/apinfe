@@ -89,6 +89,29 @@ export type DadosProduto = z.infer<typeof zProduto>;
 /** Edição parcial (conversão de unidade criada na compra) */
 export const zProdutoParcial = zProduto.pick({ nome: true, valor: true, ean: true, centroId: true, conversaoAtiva: true, conversoes: true }).partial();
 
+/**
+ * "Atualizar preço de venda" em lote: o preço novo de cada produto (e da linha da grade, no produto com variação),
+ * com o que forma o preço (custo atual, método e percentual), para o markup/margem gravado continuar batendo.
+ * Sem um campo, ele não muda.
+ */
+export const zPrecos = z
+  .array(
+    z.object({
+      id: zUuid,
+      /** Linha da grade (produto com variação): o preço é dela */
+      gradeId: zUuid.optional(),
+      valor: z.coerce.number({ error: 'Valor inválido' }).min(0, 'O preço não pode ser negativo'),
+      custoAtual: zNumeroNulo.optional(),
+      metodoPreco: z.enum(['markup', 'margem', 'manual']).optional(),
+      markup: zNumeroNulo.optional(),
+      margemDesejada: zNumeroNulo.optional(),
+      /** Linha da grade: true = preço próprio (não acompanha a precificação do produto) */
+      valorManual: z.boolean().optional(),
+    }),
+  )
+  .min(1, 'Selecione ao menos um produto')
+  .max(5000);
+
 export const zSaldos = z
   .array(
     z.object({
@@ -358,6 +381,30 @@ export async function atualizarParcial(trx: Trx, id: string, d: z.infer<typeof z
     .executeTakeFirst();
   if (!r.numUpdatedRows) throw naoEncontrado('Produto não encontrado');
   return obter(trx, id);
+}
+
+/** Preços em lote (Atualizar preço de venda): tudo numa transação; devolve os produtos como ficaram */
+export async function atualizarPrecos(trx: Trx, itens: z.infer<typeof zPrecos>) {
+  for (const it of itens) {
+    const { id, gradeId, valorManual, ...campos } = it;
+    if (gradeId) {
+      const r = await trx
+        .updateTable('estoqueProdutoGrade')
+        .set({ valor: campos.valor, ...(campos.custoAtual !== undefined && { custoAtual: campos.custoAtual }), ...(valorManual !== undefined && { valorManual }) })
+        .where('id', '=', gradeId)
+        .where('produtoId', '=', id)
+        .executeTakeFirst();
+      if (!r.numUpdatedRows) throw naoEncontrado('Variação do produto não encontrada');
+      continue;
+    }
+    const p = await trx.selectFrom('estoqueProdutos').select('formato').where('id', '=', id).executeTakeFirst();
+    if (!p) throw naoEncontrado('Produto não encontrado');
+    // O preço do kit é a soma dos itens (ou o digitado no kit): fica de fora
+    if (p.formato === 'kit') throw requisicaoInvalida('O preço do kit vem da composição: ajuste no cadastro do kit');
+    const definidos = Object.fromEntries(Object.entries(campos).filter(([, v]) => v !== undefined));
+    await trx.updateTable('estoqueProdutos').set(definidos).where('id', '=', id).execute();
+  }
+  return listarProdutos(trx, [...new Set(itens.map((i) => i.id))]);
 }
 
 /** Saldo (+/-) e custos das compras, no produto ou na linha da grade; devolve os produtos como ficaram */

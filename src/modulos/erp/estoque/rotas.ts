@@ -70,7 +70,7 @@ estoqueRotas.delete('/variacoes/:id', async (req, res) => {
   res.sendStatus(204);
 });
 
-// Movimentações manuais (entrada/saída por produto e ajuste de custo médio): aplicam o efeito no saldo e
+// Movimentações manuais (entrada/saída de quantidade por produto; o custo médio só muda pela compra): aplicam o efeito no saldo e
 // devolvem { movimentacoes, produtos } (os produtos alterados, para a tela atualizar o saldo)
 estoqueRotas.get('/movimentacoes', async (req, res) => {
   res.json(await noTenant(req, (trx) => listarMovimentacoes(trx)));

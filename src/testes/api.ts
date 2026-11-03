@@ -1011,8 +1011,8 @@ try {
     assert.deepEqual(restantes.map((p) => [p.nome, p.ativo]), [['BONÉ', true], ['COCA LATA', false]]);
   });
 
-  await passo('ERP: movimentações manuais de estoque (tipo por produto, saldo na mesma transação, editar/excluir desfazem)', async () => {
-    type Mov = { id: string; grupoId: string; tipo: string; produtoId: string; quantidade: number; custoAnterior: number | null; custoNovo: number | null; produtoNome: string };
+  await passo('ERP: movimentações manuais de estoque (entrada/saída por produto, saldo na mesma transação, editar/excluir desfazem; sem ajuste de custo)', async () => {
+    type Mov = { id: string; grupoId: string; tipo: string; produtoId: string; quantidade: number; produtoNome: string };
     type R = { movimentacoes: Mov[]; produtos: { id: string; estoque: number; custoMedio?: number }[] };
     const farinha = (await chamar('POST', '/produtos', tokA, { nome: 'FARINHA', formato: 'materia-prima' })).corpo as { id: string };
     const acucar = (await chamar('POST', '/produtos', tokA, { nome: 'AÇÚCAR', formato: 'materia-prima' })).corpo as { id: string };
@@ -1034,28 +1034,23 @@ try {
     assert.deepEqual([saldo(r, farinha.id).estoque, saldo(r, acucar.id).estoque], [10, -2.5]);
     const entrada = r.movimentacoes.find((m) => m.produtoId === farinha.id)!;
 
-    // Validação: quantidade, ajuste sem custo, produto repetido, kit
+    // Validação: quantidade, ajuste de custo não existe, produto repetido
     assert.equal((await chamar('POST', '/estoque/movimentacoes', tokA, { data: '2026-11-01', itens: [{ produtoId: farinha.id, tipo: 'entrada', quantidade: 0 }] })).status, 400);
-    assert.equal((await chamar('POST', '/estoque/movimentacoes', tokA, { data: '2026-11-01', itens: [{ produtoId: farinha.id, tipo: 'ajuste' }] })).status, 400);
+    assert.equal((await chamar('POST', '/estoque/movimentacoes', tokA, { data: '2026-11-01', itens: [{ produtoId: farinha.id, tipo: 'ajuste', custoNovo: 4.5 }] })).status, 400, 'ajuste de custo médio não existe');
     const repetido = await chamar('POST', '/estoque/movimentacoes', tokA, {
       data: '2026-11-01',
       itens: [{ produtoId: farinha.id, tipo: 'entrada', quantidade: 1 }, { produtoId: farinha.id, tipo: 'saida', quantidade: 1 }],
     });
     assert.equal(repetido.status, 400);
 
-    // Ajuste de custo médio guarda o anterior; excluir volta
-    const aj = (await chamar('POST', '/estoque/movimentacoes', tokA, { data: '2026-11-02', itens: [{ produtoId: farinha.id, tipo: 'ajuste', custoNovo: 4.5 }] })).corpo as R;
-    assert.deepEqual([aj.movimentacoes[0].custoAnterior, aj.movimentacoes[0].custoNovo, saldo(aj, farinha.id).custoMedio], [0, 4.5, 4.5]);
-
     // Editar: entrada de 10 vira saída de 3 → saldo -3
     const ed = await chamar('PUT', `/estoque/movimentacoes/${entrada.id}`, tokA, { data: '2026-11-01', descricao: 'Corrigido', produtoId: farinha.id, tipo: 'saida', quantidade: 3 });
     assert.equal(ed.status, 200, JSON.stringify(ed.corpo));
     assert.equal(saldo(ed.corpo as R, farinha.id).estoque, -3);
-    assert.equal((await chamar('PUT', `/estoque/movimentacoes/${entrada.id}`, tokA, { data: '2026-11-01', produtoId: farinha.id, tipo: 'ajuste', custoNovo: 1 })).status, 400, 'entrada não vira ajuste');
 
     // Lista e isolamento
     const lista = (await chamar('GET', '/estoque/movimentacoes', tokA)).corpo as Mov[];
-    assert.equal(lista.length, 3);
+    assert.equal(lista.length, 2);
     assert.equal(lista.find((m) => m.id === entrada.id)!.produtoNome, 'FARINHA');
     assert.deepEqual((await chamar('GET', '/estoque/movimentacoes', tokB)).corpo, []);
     assert.equal((await chamar('DELETE', `/estoque/movimentacoes/${entrada.id}`, tokB)).status, 404);
@@ -1065,14 +1060,15 @@ try {
     assert.equal(excl.status, 409);
     assert.match(excl.corpo.erro, /movimentações de estoque/);
 
-    // Excluir desfaz: a saída de 3 volta e o ajuste devolve o custo anterior
+    // Excluir desfaz: a saída de 3 volta
     assert.equal(saldo((await chamar('DELETE', `/estoque/movimentacoes/${entrada.id}`, tokA)).corpo as R, farinha.id).estoque, 0);
-    assert.equal(saldo((await chamar('DELETE', `/estoque/movimentacoes/${aj.movimentacoes[0].id}`, tokA)).corpo as R, farinha.id).custoMedio, 0);
 
     // Importação do navegador: registra sem mexer no saldo; repetida é ignorada
     const antiga = { id: randomUUID(), grupoId: randomUUID(), tipo: 'entrada', data: '2026-10-01', descricao: '', produtoId: acucar.id, quantidade: 5 };
-    const imp = await chamar('POST', '/estoque/movimentacoes/importar', tokA, { movimentacoes: [antiga, { ...antiga, id: randomUUID(), produtoId: randomUUID() }] });
-    assert.deepEqual(imp.corpo, { importadas: 1 }, 'a de produto inexistente fica de fora');
+    const imp = await chamar('POST', '/estoque/movimentacoes/importar', tokA, {
+      movimentacoes: [antiga, { ...antiga, id: randomUUID(), produtoId: randomUUID() }, { ...antiga, id: randomUUID(), tipo: 'ajuste', quantidade: 0 }],
+    });
+    assert.deepEqual(imp.corpo, { importadas: 1 }, 'a de produto inexistente e o ajuste de custo antigo ficam de fora');
     assert.deepEqual((await chamar('POST', '/estoque/movimentacoes/importar', tokA, { movimentacoes: [antiga] })).corpo, { importadas: 0 });
     const prods = (await chamar('GET', '/produtos', tokA)).corpo as { id: string; estoque: number }[];
     assert.equal(prods.find((p) => p.id === acucar.id)!.estoque, -2.5, 'importar não muda o saldo');

@@ -850,14 +850,12 @@ export interface EstoqueProdutoGradeTabela extends ColunasTenant {
 /** Movimentação manual de estoque: uma linha por produto; as salvas juntas dividem o grupoId */
 export interface EstoqueMovimentacoesTabela extends ColunasTenant {
   grupoId: string;
-  tipo: 'entrada' | 'saida' | 'ajuste';
+  tipo: 'entrada' | 'saida';
   data: Data;
   descricao: Generated<string>;
   produtoId: string;
   gradeId: string | null;
   quantidade: Percentual;
-  custoAnterior: DecimalNulo;
-  custoNovo: DecimalNulo;
 }
 
 export interface EstoqueProdutoVariacoesTabela extends ColunasTenant {

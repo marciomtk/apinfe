@@ -18,7 +18,7 @@ const zCampo = z.object({
   y: z.coerce.number().min(0),
   largura: z.coerce.number().positive(),
   altura: z.coerce.number().positive().optional(),
-  fonte: z.coerce.number().min(4).max(72),
+  fonte: z.coerce.number().min(4).max(150),
   estilo: z.enum(['normal', 'negrito', 'italico']),
   alinhamento: z.enum(['esquerda', 'centro', 'direita']),
   texto: zTexto(120).optional(),

@@ -1133,10 +1133,18 @@ try {
     assert.equal((await chamar('POST', '/estoque/etiquetas-modelos', tokA, { ...corpo, descricao: 'Fora', campos: [{ ...corpo.campos[0], x: 80 }] })).status, 400, 'campo fora');
     const ed = await chamar('PUT', `/estoque/etiquetas-modelos/${novo.corpo.id}`, tokA, { ...corpo, descricao: 'Gôndola 50x30 (editado)' });
     assert.equal(ed.corpo.descricao, 'Gôndola 50x30 (editado)');
-    assert.deepEqual((await chamar('GET', '/estoque/etiquetas-modelos', tokB)).corpo, [], 'outra empresa não vê');
+    type Mod = { id: string; descricao: string };
+    const deB = (await chamar('GET', '/estoque/etiquetas-modelos', tokB)).corpo as Mod[];
+    assert.equal(deB.length, 4, 'outra empresa só vê os seus pré-cadastrados');
+    assert.ok(!deB.some((m) => m.id === novo.corpo.id), 'outra empresa não vê');
     assert.equal((await chamar('DELETE', `/estoque/etiquetas-modelos/${novo.corpo.id}`, tokB)).status, 404);
     assert.equal((await chamar('DELETE', `/estoque/etiquetas-modelos/${novo.corpo.id}`, tokA)).status, 204);
-    assert.deepEqual((await chamar('GET', '/estoque/etiquetas-modelos', tokA)).corpo, []);
+    // Pré-cadastrados (0066): 4 modelos, editáveis e excluíveis como os demais
+    const lista = (await chamar('GET', '/estoque/etiquetas-modelos', tokA)).corpo as Mod[];
+    assert.deepEqual(lista.map((m) => m.descricao).sort(), ['14 etiquetas por folha A4 (99,1 mm x 38,1 mm)', '21 etiquetas por folha A4 (63,5 mm x 38,1 mm)', 'Gôndola em rolo, 1 coluna (100 mm x 30 mm)', 'Rolo 3 colunas (33 mm x 22 mm)'].sort());
+    const gondola = lista.find((m) => m.descricao.startsWith('Gôndola'))!;
+    assert.equal((await chamar('DELETE', `/estoque/etiquetas-modelos/${gondola.id}`, tokA)).status, 204, 'pré-cadastrado se exclui');
+    assert.equal(((await chamar('GET', '/estoque/etiquetas-modelos', tokA)).corpo as Mod[]).length, 3);
   });
 
   await passo('ERP: usuários e perfis de acesso (só administrador; limite do plano; sempre um administrador)', async () => {

@@ -251,6 +251,8 @@ export async function criarTenant(trx: Trx, d: TenantEntrada, tipoUsuario: 'mast
   await sql`select criar_grupos_tributarios_padrao(${t.id}::uuid)`.execute(trx);
   // Unidades de medida mais usadas (as categorias de produto a empresa cadastra)
   await sql`select criar_cadastros_estoque_padrao(${t.id}::uuid)`.execute(trx);
+  // Modelos de etiqueta pré-cadastrados (A4 de 14 e 21, gôndola e rolo de 3 colunas), editáveis
+  await sql`select criar_etiquetas_padrao(${t.id}::uuid)`.execute(trx);
   return { cliente: await obterTenant(trx, t.id), senhaInicial };
 }
 

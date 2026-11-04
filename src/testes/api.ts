@@ -1032,6 +1032,29 @@ try {
     assert.deepEqual((await chamar('GET', '/produtos', tokB)).corpo, []);
     assert.equal((await chamar('PUT', `/produtos/${coca.id}`, tokB, { nome: 'x' })).status, 404);
 
+    // Lista paginada: contadores por aba (formato), página, busca, Mais filtros e ordem no banco
+    type Pag = { itens: (P & { formato: string; valor: number })[]; total: number; contagens: Record<string, number>; existe: boolean };
+    const pag1 = (await chamar('GET', '/produtos/pagina?limite=1', tokA)).corpo as Pag;
+    assert.equal(pag1.contagens.todos, 3);
+    assert.equal(pag1.total, 3);
+    assert.equal(pag1.itens.length, 1, 'só a página pedida');
+    assert.equal(pag1.existe, true);
+    const soVariacao = (await chamar('GET', '/produtos/pagina?aba=variacao', tokA)).corpo as Pag;
+    assert.equal(soVariacao.total, pag1.contagens.variacao);
+    assert.ok(soVariacao.itens.every((p) => p.formato === 'variacao' && (p.grade as unknown[]).length > 0), 'com variação vem com a grade');
+    const busca = (await chamar('GET', `/produtos/pagina?busca=${encodeURIComponent(coca.nome)}`, tokA)).corpo as Pag;
+    assert.deepEqual(busca.itens.map((p) => p.id), [coca.id]);
+    assert.equal(busca.contagens.todos, 1, 'contadores seguem a busca');
+    const porCodigo = (await chamar('GET', `/produtos/pagina?busca=${coca.codigo}`, tokA)).corpo as Pag;
+    assert.ok(porCodigo.itens.some((p) => p.id === coca.id), 'busca pelo código');
+    const kits = (await chamar('GET', '/produtos/pagina?formato=kit,simples', tokA)).corpo as Pag;
+    assert.ok(kits.itens.every((p) => ['kit', 'simples'].includes(p.formato as string)));
+    const desc = (await chamar('GET', '/produtos/pagina?ordem=valor&direcao=desc', tokA)).corpo as Pag;
+    assert.deepEqual(desc.itens.map((p) => p.valor), [...desc.itens.map((p) => p.valor as number)].sort((a, b) => b - a));
+    const vazioB = (await chamar('GET', '/produtos/pagina', tokB)).corpo as Pag;
+    assert.equal(vazioB.existe, false, 'outra empresa não vê os produtos');
+    assert.equal(vazioB.total, 0);
+
     // Inativar e excluir (o produto com variação leva as variações)
     assert.equal((await chamar('POST', '/produtos/ativo', tokA, { ids: [coca.id], ativo: false })).status, 204);
     const excl = await chamar('POST', '/produtos/excluir', tokA, { ids: [pai.id] });

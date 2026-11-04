@@ -5,7 +5,7 @@ import { excluirNome, excluirUnidade, listarNomes, listarUnidades, salvarNome, s
 import { excluirVariacao, listarVariacoes, salvarVariacao, zVariacao } from './variacoes.js';
 import { excluirModelo, listarModelos, salvarModelo, zModeloEtiqueta } from './etiquetas.js';
 import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zImportar, zMovimentacao } from './movimentacoes.js';
-import { atualizarParcial, atualizarPrecos, atualizarSaldos, definirAtivo, excluirProdutos, listarProdutos, salvarProduto, zPrecos, zProduto, zProdutoParcial, zSaldos } from './produtos.js';
+import { atualizarParcial, atualizarPrecos, atualizarSaldos, definirAtivo, excluirProdutos, listarProdutos, listarProdutosPagina, salvarProduto, zFiltroProdutos, zPrecos, zProduto, zProdutoParcial, zSaldos } from './produtos.js';
 
 const zIds = z.object({ ids: z.array(zUuid).min(1, 'Informe os produtos').max(1000) });
 
@@ -120,6 +120,12 @@ export const produtosRotas = Router();
 
 produtosRotas.get('/', async (req, res) => {
   res.json(await noTenant(req, (trx) => listarProdutos(trx)));
+});
+
+// GET /api/produtos/pagina?busca=&aba=todos|simples|...&formato=kit,simples&status=ativo&pagina=1&limite=10&ordem=nome&direcao=asc
+produtosRotas.get('/pagina', async (req, res) => {
+  const filtro = validar(zFiltroProdutos, req.query);
+  res.json(await noTenant(req, (trx) => listarProdutosPagina(trx, filtro)));
 });
 
 // Cadastro e edição devolvem o produto e as variações dele (produtos filhos)

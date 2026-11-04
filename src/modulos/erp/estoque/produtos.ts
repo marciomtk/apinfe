@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { sql } from 'kysely';
 import type { Trx } from '../../../db/contexto.js';
 import { conflito, naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
-import { zObrigatorio, zTexto, zUuid } from '../../../core/http.js';
+import { zObrigatorio, zPaginacao, zTexto, zUuid } from '../../../core/http.js';
 import { limparHtml } from '../../../core/ia.js';
 
 /*
@@ -230,6 +230,13 @@ async function variacoesEGrade(trx: Trx, ids: string[]) {
   return { variacoes, grade };
 }
 
+/** Linhas → produtos do front (com variação: as variações e a grade, numa consulta só) */
+async function montarProdutos(trx: Trx, linhas: { id: string; formato: string }[]) {
+  const comVariacao = linhas.filter((l) => l.formato === 'variacao').map((l) => l.id);
+  const { variacoes, grade } = await variacoesEGrade(trx, comVariacao);
+  return linhas.map((l) => paraProduto(l as unknown as Linha, variacoes.get(l.id), grade.get(l.id)));
+}
+
 /** Todos os produtos, ou só os dos ids */
 export async function listarProdutos(trx: Trx, ids?: string[]) {
   if (ids && !ids.length) return [];
@@ -239,9 +246,78 @@ export async function listarProdutos(trx: Trx, ids?: string[]) {
     .$if(!!ids, (q) => q.where('id', 'in', ids!))
     .orderBy(sql`lower(nome)`)
     .execute();
-  const comVariacao = linhas.filter((l) => l.formato === 'variacao').map((l) => l.id);
-  const { variacoes, grade } = await variacoesEGrade(trx, comVariacao);
-  return linhas.map((l) => paraProduto(l as Linha, variacoes.get(l.id), grade.get(l.id)));
+  return montarProdutos(trx, linhas);
+}
+
+/* ---------- Lista paginada (tela de produtos) ---------- */
+
+const FORMATOS = ['simples', 'variacao', 'kit', 'materia-prima', 'uso-consumo'] as const;
+const ORDENAVEIS_PRODUTO = ['nome', 'codigo', 'formato', 'valor', 'estoque', 'situacao'] as const;
+
+export const zFiltroProdutos = zPaginacao.extend({
+  /** Nome, código ou EAN (do produto ou de uma linha da grade) */
+  busca: z.string().trim().optional(),
+  /** Aba: um formato ou todos */
+  aba: z.enum(['todos', ...FORMATOS]).default('todos'),
+  /** Mais filtros: formatos e situações separados por vírgula ("kit,simples", "ativo") */
+  formato: z.string().trim().optional(),
+  status: z.string().trim().optional(),
+  ordem: z.enum(ORDENAVEIS_PRODUTO).default('nome'),
+  direcao: z.enum(['asc', 'desc']).default('asc'),
+});
+type FiltroProdutos = z.infer<typeof zFiltroProdutos>;
+
+const lista = (v?: string) => v?.split(',').map((x) => x.trim()).filter(Boolean) ?? [];
+
+/** Busca e Mais filtros (a aba fica de fora: define os contadores) */
+function filtrarProdutos(trx: Trx, f: FiltroProdutos) {
+  let q = trx.selectFrom('estoqueProdutos');
+  if (f.busca) {
+    const termo = `%${f.busca.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+    q = q.where((eb) =>
+      eb.or([
+        eb('nome', 'ilike', termo),
+        eb('ean', '=', f.busca!),
+        eb.exists(eb.selectFrom('estoqueProdutoGrade as g').select('g.id').whereRef('g.produtoId', '=', 'estoqueProdutos.id').where('g.ean', '=', f.busca!)),
+        ...(/^\d{1,15}$/.test(f.busca!) ? [eb('codigo', '=', f.busca!)] : []),
+      ]),
+    );
+  }
+  const formatos = lista(f.formato).filter((x) => (FORMATOS as readonly string[]).includes(x));
+  if (formatos.length) q = q.where(sql<string>`formato::text`, 'in', formatos);
+  const status = lista(f.status);
+  if (status.length === 1) q = q.where('ativo', '=', status[0] === 'ativo');
+  return q;
+}
+
+/** Página da lista: { itens, total, contagens: { todos, simples, variacao, ... } } */
+export async function listarProdutosPagina(trx: Trx, f: FiltroProdutos) {
+  const base = filtrarProdutos(trx, f);
+  const c = await base
+    .select((eb) => [eb.fn.countAll<string>().as('todos'), ...FORMATOS.map((fm) => sql<string>`count(*) filter (where formato = ${fm})`.as(fm))])
+    // A empresa tem algum produto (sem filtros)? A tela mostra o "Cadastre produtos" quando não
+    .select(sql<boolean>`exists (select 1 from estoque_produtos)`.as('existe'))
+    .executeTakeFirstOrThrow();
+  const { existe, ...cont } = c;
+  const contagens = Object.fromEntries(Object.entries(cont).map(([k, v]) => [k, Number(v)])) as Record<'todos' | (typeof FORMATOS)[number], number>;
+  const consulta = f.aba === 'todos' ? base : base.where('formato', '=', f.aba);
+  const coluna = {
+    nome: sql`lower(nome)`,
+    codigo: sql`codigo`,
+    formato: sql`formato`,
+    valor: sql`valor`,
+    // Com variação, o estoque é a soma da grade
+    estoque: sql`case when formato = 'variacao' then (select coalesce(sum(g.estoque), 0) from estoque_produto_grade g where g.produto_id = estoque_produtos.id) else estoque end`,
+    situacao: sql`ativo`,
+  }[f.ordem];
+  const linhas = await consulta
+    .select(COLUNAS)
+    .orderBy(f.direcao === 'asc' ? sql`${coluna} asc nulls last` : sql`${coluna} desc nulls last`)
+    .orderBy('codigo')
+    .limit(f.limite)
+    .offset((f.pagina - 1) * f.limite)
+    .execute();
+  return { itens: await montarProdutos(trx, linhas), total: contagens[f.aba], pagina: f.pagina, limite: f.limite, contagens, existe };
 }
 
 async function obter(trx: Trx, id: string) {

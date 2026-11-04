@@ -187,43 +187,47 @@ function paraProduto(l: Linha, variacoes?: VariacaoDoProduto[], grade?: LinhaGra
   return p;
 }
 
-/** Variações escolhidas de cada produto com variação (as opções na ordem do cadastro da variação) */
-async function variacoesDosProdutos(trx: Trx, ids: string[]) {
-  const mapa = new Map<string, VariacaoDoProduto[]>();
-  if (!ids.length) return mapa;
-  const [vars, opcoes] = await Promise.all([
-    trx.selectFrom('estoqueProdutoVariacoes').select(['produtoId', 'variacaoId']).where('produtoId', 'in', ids).orderBy('posicao').execute(),
-    trx
-      .selectFrom('estoqueProdutoOpcoes as po')
-      .innerJoin('estoqueVariacaoOpcoes as o', 'o.id', 'po.opcaoId')
-      .select(['po.produtoId', 'po.opcaoId', 'o.variacaoId'])
-      .where('po.produtoId', 'in', ids)
-      .orderBy('o.ordem')
-      .execute(),
-  ]);
-  for (const v of vars) {
-    const lista = mapa.get(v.produtoId) ?? [];
-    lista.push({ variacaoId: v.variacaoId, opcoes: opcoes.filter((o) => o.produtoId === v.produtoId && o.variacaoId === v.variacaoId).map((o) => o.opcaoId) });
-    mapa.set(v.produtoId, lista);
+/**
+ * Variações escolhidas (as opções na ordem do cadastro da variação) e grade (na ordem das opções: 1ª variação,
+ * depois a 2ª) de cada produto com variação, numa ÚNICA consulta: com o banco longe da API cada ida e volta pesa.
+ */
+async function variacoesEGrade(trx: Trx, ids: string[]) {
+  const variacoes = new Map<string, VariacaoDoProduto[]>();
+  const grade = new Map<string, LinhaGrade[]>();
+  if (!ids.length) return { variacoes, grade };
+  const { rows } = await sql<{ vars: { produtoId: string; variacaoId: string }[]; opcoes: { produtoId: string; opcaoId: string; variacaoId: string }[]; grade: LinhaGrade[] }>`
+    select
+      (select coalesce(json_agg(json_build_object('produtoId', produto_id, 'variacaoId', variacao_id) order by posicao), '[]')
+         from estoque_produto_variacoes where produto_id = any(${ids}::uuid[])) as vars,
+      (select coalesce(json_agg(json_build_object('produtoId', po.produto_id, 'opcaoId', po.opcao_id, 'variacaoId', o.variacao_id) order by o.ordem), '[]')
+         from estoque_produto_opcoes po join estoque_variacao_opcoes o on o.id = po.opcao_id where po.produto_id = any(${ids}::uuid[])) as opcoes,
+      (select coalesce(json_agg(json_build_object(
+                'id', g.id, 'produtoId', g.produto_id, 'opcao1Id', g.opcao1_id, 'opcao2Id', g.opcao2_id, 'ean', g.ean,
+                'custoAtual', g.custo_atual, 'valor', g.valor, 'valorManual', g.valor_manual, 'estoque', g.estoque,
+                'custoMedio', g.custo_medio, 'custoUltimaCompra', g.custo_ultima_compra, 'ativo', g.ativo, 'fichaTecnica', g.ficha_tecnica
+              ) order by o1.ordem, o2.ordem), '[]')
+         from estoque_produto_grade g
+         join estoque_variacao_opcoes o1 on o1.id = g.opcao1_id
+         left join estoque_variacao_opcoes o2 on o2.id = g.opcao2_id
+        where g.produto_id = any(${ids}::uuid[])) as grade
+  `.execute(trx);
+  const r = rows[0];
+  const opcoesPor = new Map<string, string[]>();
+  for (const o of r.opcoes) {
+    const k = `${o.produtoId}:${o.variacaoId}`;
+    opcoesPor.set(k, [...(opcoesPor.get(k) ?? []), o.opcaoId]);
   }
-  return mapa;
-}
-
-/** Grade de cada produto, na ordem das opções (1ª variação, depois a 2ª) */
-async function gradeDosProdutos(trx: Trx, ids: string[]) {
-  const mapa = new Map<string, LinhaGrade[]>();
-  if (!ids.length) return mapa;
-  const linhas = await trx
-    .selectFrom('estoqueProdutoGrade as g')
-    .innerJoin('estoqueVariacaoOpcoes as o1', 'o1.id', 'g.opcao1Id')
-    .leftJoin('estoqueVariacaoOpcoes as o2', 'o2.id', 'g.opcao2Id')
-    .select(COLUNAS_GRADE.map((c) => `g.${c}` as const))
-    .where('g.produtoId', 'in', ids)
-    .orderBy('o1.ordem')
-    .orderBy('o2.ordem')
-    .execute();
-  for (const g of linhas) mapa.set(g.produtoId, [...(mapa.get(g.produtoId) ?? []), g as LinhaGrade]);
-  return mapa;
+  for (const v of r.vars) {
+    const lista = variacoes.get(v.produtoId) ?? [];
+    lista.push({ variacaoId: v.variacaoId, opcoes: opcoesPor.get(`${v.produtoId}:${v.variacaoId}`) ?? [] });
+    variacoes.set(v.produtoId, lista);
+  }
+  for (const g of r.grade) {
+    const lista = grade.get(g.produtoId as string) ?? [];
+    lista.push(g);
+    grade.set(g.produtoId as string, lista);
+  }
+  return { variacoes, grade };
 }
 
 /** Todos os produtos, ou só os dos ids */
@@ -236,7 +240,7 @@ export async function listarProdutos(trx: Trx, ids?: string[]) {
     .orderBy(sql`lower(nome)`)
     .execute();
   const comVariacao = linhas.filter((l) => l.formato === 'variacao').map((l) => l.id);
-  const [variacoes, grade] = await Promise.all([variacoesDosProdutos(trx, comVariacao), gradeDosProdutos(trx, comVariacao)]);
+  const { variacoes, grade } = await variacoesEGrade(trx, comVariacao);
   return linhas.map((l) => paraProduto(l as Linha, variacoes.get(l.id), grade.get(l.id)));
 }
 

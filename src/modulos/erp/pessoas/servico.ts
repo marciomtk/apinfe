@@ -222,7 +222,10 @@ function filtrar(trx: Trx, f: FiltroPessoas) {
   texto('inscricaoEstadual', f.inscricaoEstadual);
   texto('inscricaoMunicipal', f.inscricaoMunicipal);
   texto('pais', f.pais);
-  texto('cidade', f.cidade);
+  // Cidade: códigos IBGE separados por vírgula (lista do Mais filtros) ou parte do nome
+  const ibges = f.cidade?.split(',').map((c) => c.trim()) ?? [];
+  if (ibges.length && ibges.every((c) => /^\d{7}$/.test(c))) q = q.where('cidadeIbge', 'in', ibges.map(Number));
+  else texto('cidade', f.cidade);
   // UF: uma ou várias separadas por vírgula ("SP,RJ")
   if (f.uf) {
     const ufs = f.uf.split(',').map((u) => u.trim().toUpperCase()).filter(Boolean);

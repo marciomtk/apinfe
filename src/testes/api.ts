@@ -440,6 +440,11 @@ try {
       assert.equal(pessoa.corpo.endereco.cidade, 'TEIXEIRA DE FREITAS');
       assert.equal(pessoa.corpo.endereco.estado, 'BA');
       assert.equal(pessoa.corpo.endereco.cidadeIbge, 2931350);
+      // Mais filtros: cidade pelo código IBGE (vários separados por vírgula) e estado em lista
+      const porCidade = (await chamar('GET', '/pessoas?situacao=todos&cidade=2931350,2927408', tokA)).corpo as { itens: { id: string }[] };
+      assert.ok(porCidade.itens.some((p) => p.id === pessoa.corpo.id), 'filtro por cidade (IBGE)');
+      const porUf = (await chamar('GET', '/pessoas?situacao=todos&uf=SP,BA', tokA)).corpo as { itens: { id: string }[] };
+      assert.ok(porUf.itens.some((p) => p.id === pessoa.corpo.id), 'filtro por estado (lista)');
       const errada = await chamar('POST', '/pessoas', tokA, { tipoPessoa: 'fisica', nome: 'X', papeis: { cliente: true, fornecedor: false, transportadora: false }, endereco: { cidadeIbge: 2999999 } });
       assert.equal(errada.status, 400);
       assert.ok(errada.corpo.campos['endereco.cidadeIbge']);

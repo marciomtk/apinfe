@@ -190,7 +190,7 @@ export const zFiltroPessoas = zPaginacao.extend({
   nome: z.string().trim().optional(),
   razaoSocial: z.string().trim().optional(),
   codigo: z.string().trim().optional(),
-  /** Texto do tipo de pessoa ("Jurídica", "fís"…) */
+  /** Tipos de pessoa separados por vírgula ("juridica,fisica"); texto livre ("Jurídica", "fís"…) também vale */
   tipo: z.string().trim().optional(),
   ordem: z.enum(ORDENAVEIS).default('nome'),
   direcao: z.enum(['asc', 'desc']).default('asc'),
@@ -223,7 +223,11 @@ function filtrar(trx: Trx, f: FiltroPessoas) {
   texto('inscricaoMunicipal', f.inscricaoMunicipal);
   texto('pais', f.pais);
   texto('cidade', f.cidade);
-  texto('uf', f.uf);
+  // UF: uma ou várias separadas por vírgula ("SP,RJ")
+  if (f.uf) {
+    const ufs = f.uf.split(',').map((u) => u.trim().toUpperCase()).filter(Boolean);
+    if (ufs.length) q = q.where(sql<string>`upper(uf)`, 'in', ufs);
+  }
   texto('nome', f.nome);
   texto('razaoSocial', f.razaoSocial);
   if (f.documento) {
@@ -231,7 +235,10 @@ function filtrar(trx: Trx, f: FiltroPessoas) {
     q = q.where('documento', 'ilike', like(d || f.documento));
   }
   if (f.codigo) q = q.where(sql<string>`codigo::text`, 'like', like(f.codigo.replace(/\D/g, '')));
-  if (f.tipo) q = q.where(sql<string>`case tipo_pessoa when 'juridica' then 'Jurídica' when 'fisica' then 'Física' else 'Estrangeira' end`, 'ilike', like(f.tipo));
+  const TIPOS = ['juridica', 'fisica', 'estrangeira'];
+  const tipos = f.tipo?.split(',').map((t) => t.trim()) ?? [];
+  if (tipos.length && tipos.every((t) => TIPOS.includes(t))) q = q.where(sql<string>`tipo_pessoa::text`, 'in', tipos);
+  else if (f.tipo) q = q.where(sql<string>`case tipo_pessoa when 'juridica' then 'Jurídica' when 'fisica' then 'Física' else 'Estrangeira' end`, 'ilike', like(f.tipo));
   return q;
 }
 

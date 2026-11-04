@@ -294,6 +294,9 @@ try {
     assert.equal((await chamar('GET', '/pessoas?situacao=todos&cidade=salv', tokA)).corpo.total, 1, 'filtro por cidade');
     assert.equal((await chamar('GET', '/pessoas?situacao=todos&documento=11.444', tokA)).corpo.total, 1, 'filtro por documento com máscara');
     assert.equal((await chamar('GET', '/pessoas?situacao=todos&tipo=fís', tokA)).corpo.total, 1, 'filtro por tipo');
+    // Mais filtros em lista (vários valores separados por vírgula)
+    assert.equal((await chamar('GET', '/pessoas?situacao=todos&tipo=fisica', tokA)).corpo.total, 1, 'filtro por tipo (lista)');
+    assert.equal((await chamar('GET', '/pessoas?situacao=todos&tipo=fisica,estrangeira', tokA)).corpo.total, (await chamar('GET', '/pessoas?situacao=todos&tipo=fís', tokA)).corpo.total + (await chamar('GET', '/pessoas?situacao=todos&tipo=estrangeira', tokA)).corpo.total, 'vários tipos');
     const fornecedores = await chamar('GET', '/pessoas?situacao=todos&papel=fornecedor', tokA);
     assert.deepEqual(fornecedores.corpo.contagens, { todos: 2, ativo: 1, inativo: 1 });
     const ids = todos.corpo.itens.map((x: { id: string }) => x.id);

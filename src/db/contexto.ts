@@ -49,19 +49,19 @@ const idSeguro = (v: string | undefined) => {
   return v ?? '';
 };
 
-async function abrir<T>(config: { tenantId?: string; usuarioId?: string; plataforma?: boolean }, fn: (trx: Trx) => Promise<T>): Promise<T> {
+async function abrir<T>(config: { tenantId?: string; usuarioId?: string; plataforma?: boolean; leitura?: boolean }, fn: (trx: Trx) => Promise<T>): Promise<T> {
   /*
    * BEGIN + contexto + role numa ÚNICA ida e volta ao banco (protocolo simples, várias instruções).
    * set_config(..., true) vale só até o fim desta transação (seguro com pool de conexões).
    */
   const abertura =
-    `begin; select set_config('app.tenant_id', '${idSeguro(config.tenantId)}', true), ` +
+    `begin${config.leitura ? ' read only' : ''}; select set_config('app.tenant_id', '${idSeguro(config.tenantId)}', true), ` +
     `set_config('app.usuario_id', '${idSeguro(config.usuarioId)}', true), ` +
     `set_config('app.plataforma', '${config.plataforma ? 'on' : 'off'}', true);` +
     (roleApp ? ` set local role "${roleApp}";` : '');
 
   try {
-    return await executar(abertura, fn);
+    return await executar(abertura, fn, !!config.leitura);
   } catch (e) {
     /*
      * Conexão parada do pool que morreu (servidor reiniciado, timeout de sessão, firewall/NAT): só se descobre
@@ -70,7 +70,7 @@ async function abrir<T>(config: { tenantId?: string; usuarioId?: string; platafo
      */
     if (!(e instanceof FalhaNaAbertura)) throw e;
     console.warn(`Conexão do pool estava morta (${descreverErro(e.causa)}); repetindo numa nova.`);
-    return executar(abertura, fn).catch((e2) => {
+    return executar(abertura, fn, !!config.leitura).catch((e2) => {
       throw e2 instanceof FalhaNaAbertura ? e2.causa : e2;
     });
   }
@@ -97,30 +97,50 @@ function erroDeConexao(e: unknown) {
   );
 }
 
-function executar<T>(abertura: string, fn: (trx: Trx) => Promise<T>) {
-  return db.connection().execute(async (conexao) => {
-    try {
-      await sql.raw(abertura).execute(conexao);
-    } catch (e) {
-      throw erroDeConexao(e) ? new FalhaNaAbertura(e) : e;
-    }
-    try {
-      const resultado = await fn(conexao);
-      await sql.raw('commit').execute(conexao);
-      return resultado;
-    } catch (e) {
-      await sql.raw('rollback').execute(conexao).catch(() => undefined);
-      throw e;
-    }
+/**
+ * Abre, executa e fecha a transação. Na leitura (`begin read only`: o banco recusa qualquer gravação), o resultado
+ * volta sem esperar o commit, que não tem o que gravar: uma ida e volta a menos ao banco em cada consulta (GET).
+ * A conexão só volta ao pool depois do commit.
+ */
+function executar<T>(abertura: string, fn: (trx: Trx) => Promise<T>, leitura = false) {
+  return new Promise<T>((resolve, reject) => {
+    db.connection()
+      .execute(async (conexao) => {
+        try {
+          await sql.raw(abertura).execute(conexao);
+        } catch (e) {
+          throw erroDeConexao(e) ? new FalhaNaAbertura(e) : e;
+        }
+        try {
+          const resultado = await fn(conexao);
+          if (leitura) resolve(resultado);
+          await sql.raw('commit').execute(conexao);
+          resolve(resultado);
+        } catch (e) {
+          await sql.raw('rollback').execute(conexao).catch(() => undefined);
+          throw e;
+        }
+      })
+      // Depois de responder (leitura), uma falha no commit não muda nada: o reject é ignorado
+      .catch(reject);
   });
 }
 
 /**
  * Executa `fn` numa transação do tenant: o banco só enxerga e grava registros dele,
  * preenche tenant_id/codigo/auditoria sozinho. É o único jeito de acessar dados do ERP.
+ * `leitura` (GET): transação só de leitura, que responde sem esperar o commit; se a consulta gravar algo
+ * (erro 25006 do Postgres), repete uma vez numa transação normal.
  */
-export function comTenant<T>(tenantId: string, usuarioId: string | undefined, fn: (trx: Trx) => Promise<T>) {
-  return abrir({ tenantId, usuarioId }, fn);
+export async function comTenant<T>(tenantId: string, usuarioId: string | undefined, fn: (trx: Trx) => Promise<T>, leitura = false) {
+  if (!leitura) return abrir({ tenantId, usuarioId }, fn);
+  try {
+    return await abrir({ tenantId, usuarioId, leitura }, fn);
+  } catch (e) {
+    // Consulta que também grava (ex.: cria os perfis padrão na 1ª vez): repete numa transação normal
+    if ((e as { code?: string }).code !== '25006') throw e;
+    return abrir({ tenantId, usuarioId }, fn);
+  }
 }
 
 /** Transação da plataforma (área /adm): enxerga todos os tenants. Use só nos módulos da plataforma. */

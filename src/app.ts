@@ -48,6 +48,15 @@ export function criarApp(opcoes: { rotasFiscais?: Router } = {}) {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(cors(env.CORS_ORIGENS.split(',').map((o) => o.trim())));
+  // Requisição lenta (mais de 400 ms) aparece no console, com o tempo: ajuda a achar o que segura as telas
+  app.use((req, res, next) => {
+    const inicio = performance.now();
+    res.on('finish', () => {
+      const ms = Math.round(performance.now() - inicio);
+      if (ms > 400) console.warn(`lenta: ${req.method} ${req.originalUrl.split('?')[0]} ${ms} ms`);
+    });
+    next();
+  });
 
   const api = Router();
   api.use(express.json({ limit: '1mb' }));

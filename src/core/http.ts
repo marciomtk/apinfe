@@ -16,11 +16,11 @@ export function validar<T extends z.ZodType>(esquema: T, dados: unknown): z.infe
   throw requisicaoInvalida('Verifique os campos informados', campos);
 }
 
-/** Transação no tenant do usuário logado (rotas do ERP) */
+/** Transação no tenant do usuário logado (rotas do ERP); GET abre só para leitura (responde sem esperar o commit) */
 export function noTenant<T>(req: Request, fn: (trx: Trx) => Promise<T>) {
   const u = req.usuario;
   if (!u || u.escopo !== 'tenant') throw naoAutenticado();
-  return comTenant(u.tenantId, u.id, fn);
+  return comTenant(u.tenantId, u.id, fn, req.method === 'GET');
 }
 
 /** Transação da plataforma com o usuário do adm logado (rotas /api/plataforma) */

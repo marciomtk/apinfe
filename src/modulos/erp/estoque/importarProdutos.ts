@@ -6,8 +6,9 @@ import { rotuloUnidade } from './cadastros.js';
 import { dadosDoProduto, zProduto } from './produtos.js';
 
 /*
- * Importação de produtos por planilha (o modelo é o do cadastro de produtos: Nome, SKU, Quantidade em estoque,
- * Custo, Preço de venda, Código de barras, Unidade, NCM, Categoria, Pesos, Estoque máximo/mínimo, Origem e CEST).
+ * Importação de produtos por planilha (modelo do cadastro de produtos: Nome, Quantidade em estoque, Custo,
+ * Preço de venda, Código de barras, Unidade, NCM, CEST, Classificação tributária (cClassTrib) e Categoria; a
+ * planilha do original, com SKU, pesos, estoque máximo/mínimo e origem, também é aceita e essas colunas ficam de fora).
  * O front lê a planilha e manda as linhas em lotes (o progresso da tela); cada lote é uma transação: as linhas
  * válidas viram produtos simples e as inválidas voltam com os problemas, para a planilha de correção.
  *
@@ -17,7 +18,7 @@ import { dadosDoProduto, zProduto } from './produtos.js';
  *  - a unidade é obrigatória e precisa estar cadastrada (sigla ou descrição); em branco, "Unidade (UN)";
  *  - a categoria é procurada pelo nome e, se não existir, é criada;
  *  - o código de barras não pode repetir o de outro produto (nem outra linha da planilha).
- * SKU, pesos, estoque máximo/mínimo e origem ainda não têm campo no cadastro: são ignorados.
+ *  - o cClassTrib tem 6 dígitos e, com a tabela nacional sincronizada, precisa existir nela.
  */
 
 const zCelula = z.union([z.string().max(2000), z.number(), z.null()]).optional();
@@ -34,6 +35,7 @@ const zLinha = z.object({
   ncm: zCelula,
   categoria: zCelula,
   cest: zCelula,
+  cclasstrib: zCelula,
 });
 
 export const zImportarProdutos = z.object({
@@ -71,6 +73,7 @@ const COLUNA = {
   unidade: 'Unidade de medida',
   ncm: 'NCM',
   cest: 'CEST',
+  cclasstrib: 'Classificação tributária (cClassTrib)',
 };
 const soNumeros = (c: string) => `A coluna ${c} deve conter somente números.`;
 
@@ -78,6 +81,8 @@ export async function importarProdutos(trx: Trx, d: z.infer<typeof zImportarProd
   const unidades = await trx.selectFrom('estoqueUnidades').select(['sigla', 'descricao', 'ativo']).execute();
   const categorias = await trx.selectFrom('estoqueCategorias').select(['id', 'nome']).execute();
   const porNomeCategoria = new Map(categorias.map((c) => [normalizar(c.nome), c.id]));
+  // Tabela nacional do cClassTrib (vazia = ainda não sincronizada: confere só o formato)
+  const classTribs = new Set((await trx.selectFrom('cclasstrib').select('codigo').execute()).map((c) => c.codigo));
 
   // Códigos de barras já usados (produtos e linhas da grade) e os desta remessa
   const eans = d.linhas.map((l) => digitos(l.ean)).filter(Boolean);
@@ -146,6 +151,11 @@ export async function importarProdutos(trx: Trx, d: z.infer<typeof zImportarProd
     if (cestDigitos && !/^\d{7}$/.test(cestDigitos)) m.push(`A coluna ${COLUNA.cest} deve ter sete dígitos (somente números).`);
     const cest = cestDigitos ? `${cestDigitos.slice(0, 2)}.${cestDigitos.slice(2, 5)}.${cestDigitos.slice(5)}` : '';
 
+    // Como o CEST, o Excel guarda o código como número e perde os zeros da frente (000001 → 1)
+    const cclasstrib = typeof l.cclasstrib === 'number' && digitos(l.cclasstrib) ? digitos(l.cclasstrib).padStart(6, '0') : digitos(l.cclasstrib).replace(/\./g, '');
+    if (cclasstrib && !/^\d{6}$/.test(cclasstrib)) m.push(`A coluna ${COLUNA.cclasstrib} deve ter seis dígitos (somente números).`);
+    else if (cclasstrib && classTribs.size && !classTribs.has(cclasstrib)) m.push(`O cClassTrib ${cclasstrib} não existe na tabela nacional de classificação tributária.`);
+
     const categoria = texto(l.categoria).slice(0, 60);
 
     if (m.length) {
@@ -161,6 +171,7 @@ export async function importarProdutos(trx: Trx, d: z.infer<typeof zImportarProd
       unidade,
       ncm,
       cest,
+      cclasstrib,
       // Com custo, a Precificação abre no markup com o preço digitado (o markup sai do custo e do preço)
       custoAtual: custo || null,
       metodoPreco: custo ? 'markup' : null,

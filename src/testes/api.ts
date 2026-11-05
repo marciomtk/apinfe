@@ -1146,8 +1146,8 @@ try {
       data: '2026-11-05',
       linhas: [
         { linha: 2, nome: 'PLANILHA ARROZ 5KG', quantidade: 35, custo: 500, preco: '1.000,50', ean: 7891000000017, unidade: 'unidade', ncm: '1006.30.21', categoria: 'Grãos da planilha', cest: 100200 },
-        { linha: 3, nome: 'PLANILHA FEIJAO', quantidade: '', custo: '', preco: 8, unidade: '', categoria: 'GRAOS DA PLANILHA' },
-        { linha: 4, nome: '', quantidade: 'abc', preco: 'xyz', ean: '7891000000017', unidade: 'Caixote', ncm: '123', cest: '12' },
+        { linha: 3, nome: 'PLANILHA FEIJAO', quantidade: '', custo: '', preco: 8, unidade: '', categoria: 'GRAOS DA PLANILHA', cclasstrib: 1 },
+        { linha: 4, nome: '', quantidade: 'abc', preco: 'xyz', ean: '7891000000017', unidade: 'Caixote', ncm: '123', cest: '12', cclasstrib: '12' },
         { linha: 5, nome: 'PLANILHA REPETIDO', ean: '7891000000017', quantidade: -1 },
       ],
     });
@@ -1156,7 +1156,7 @@ try {
     const erros = r.corpo.erros as { linha: number; mensagens: string[] }[];
     assert.deepEqual(erros.map((e) => e.linha), [4, 5]);
     const e4 = erros[0].mensagens.join(' | ');
-    for (const t of [/Nome do produto deve ser obrigatoriamente/, /Quantidade em estoque deve conter somente números/, /Preço de venda deve conter somente números/, /se repete na linha 2/, /Caixote não está cadastrada/, /NCM deve ter 8 dígitos/, /CEST deve ter sete dígitos/])
+    for (const t of [/Nome do produto deve ser obrigatoriamente/, /Quantidade em estoque deve conter somente números/, /Preço de venda deve conter somente números/, /se repete na linha 2/, /Caixote não está cadastrada/, /NCM deve ter 8 dígitos/, /CEST deve ter sete dígitos/, /cClassTrib\) deve ter seis dígitos/])
       assert.match(e4, t);
     assert.match(erros[1].mensagens.join(' | '), /não pode ser negativa/);
 
@@ -1169,6 +1169,7 @@ try {
     assert.match(arroz.unidade, /^Unidade \(/, 'a unidade pela descrição, com o rótulo do cadastro');
     assert.match(feijao.unidade, /Unidade/, 'sem unidade, usa a Unidade');
     assert.equal(feijao.estoque, 0);
+    assert.equal((feijao as P & { cclasstrib?: string }).cclasstrib, '000001', 'o cClassTrib que o Excel guardou como número volta com os zeros');
     assert.ok(arroz.categoriaId && arroz.categoriaId === feijao.categoriaId, 'a categoria nova é criada uma vez e achada sem acento/maiúscula');
     assert.ok(arroz.codigo > 0 && feijao.codigo > 0 && arroz.codigo !== feijao.codigo, 'código sequencial de cada um');
 

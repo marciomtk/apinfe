@@ -1145,9 +1145,9 @@ try {
       arquivo: 'produtos.xlsx',
       data: '2026-11-05',
       linhas: [
-        { linha: 2, nome: 'PLANILHA ARROZ 5KG', quantidade: 35, custo: 500, preco: '1.000,50', ean: 7891000000017, unidade: 'unidade', ncm: '1006.30.21', categoria: 'Grãos da planilha', cest: 100200 },
+        { linha: 2, nome: 'PLANILHA ARROZ 5KG', quantidade: 35, custo: 500, preco: '1.000,50', ean: 7891000000017, unidade: 'unidade', ncm: '1006.30.21', categoria: 'Grãos da planilha', cest: 100200, grupoTributario: 'revenda TRIBUTADA' },
         { linha: 3, nome: 'PLANILHA FEIJAO', quantidade: '', custo: '', preco: 8, unidade: '', categoria: 'GRAOS DA PLANILHA', cclasstrib: 1 },
-        { linha: 4, nome: '', quantidade: 'abc', preco: 'xyz', ean: '7891000000017', unidade: 'Caixote', ncm: '123', cest: '12', cclasstrib: '12' },
+        { linha: 4, nome: '', quantidade: 'abc', preco: 'xyz', ean: '7891000000017', unidade: 'Caixote', ncm: '123', cest: '12', cclasstrib: '12', grupoTributario: 'Grupo que não existe' },
         { linha: 5, nome: 'PLANILHA REPETIDO', ean: '7891000000017', quantidade: -1 },
       ],
     });
@@ -1156,7 +1156,7 @@ try {
     const erros = r.corpo.erros as { linha: number; mensagens: string[] }[];
     assert.deepEqual(erros.map((e) => e.linha), [4, 5]);
     const e4 = erros[0].mensagens.join(' | ');
-    for (const t of [/Nome do produto deve ser obrigatoriamente/, /Quantidade em estoque deve conter somente números/, /Preço de venda deve conter somente números/, /se repete na linha 2/, /Caixote não está cadastrada/, /NCM deve ter 8 dígitos/, /CEST deve ter sete dígitos/, /cClassTrib\) deve ter seis dígitos/])
+    for (const t of [/Nome do produto deve ser obrigatoriamente/, /Quantidade em estoque deve conter somente números/, /Preço de venda deve conter somente números/, /se repete na linha 2/, /Caixote não está cadastrada/, /NCM deve ter 8 dígitos/, /CEST deve ter sete dígitos/, /cClassTrib\) deve ter seis dígitos/, /grupo tributário Grupo que não existe não está cadastrado/])
       assert.match(e4, t);
     assert.match(erros[1].mensagens.join(' | '), /não pode ser negativa/);
 
@@ -1165,6 +1165,9 @@ try {
     const arroz = depois.find((p) => p.nome === 'PLANILHA ARROZ 5KG')!;
     const feijao = depois.find((p) => p.nome === 'PLANILHA FEIJAO')!;
     assert.deepEqual([arroz.estoque, arroz.valor, arroz.custoAtual, arroz.ean, arroz.ncm, arroz.cest], [35, 1000.5, 500, '7891000000017', '10063021', '01.002.00']);
+    const grupos = (await chamar('GET', '/grupos-tributarios', tokA)).corpo.grupos as { id: string; nome: string }[];
+    assert.equal((arroz as P & { grupoTributarioId?: string }).grupoTributarioId, grupos.find((g) => g.nome === 'Revenda tributada')?.id, 'o grupo tributário pelo nome, sem maiúscula');
+    assert.ok(!(feijao as P & { grupoTributarioId?: string }).grupoTributarioId, 'sem grupo na planilha, sem grupo');
     assert.ok(!arroz.custoMedio, 'o custo da planilha é o custo atual; o custo médio só muda pela compra');
     assert.match(arroz.unidade, /^Unidade \(/, 'a unidade pela descrição, com o rótulo do cadastro');
     assert.match(feijao.unidade, /Unidade/, 'sem unidade, usa a Unidade');

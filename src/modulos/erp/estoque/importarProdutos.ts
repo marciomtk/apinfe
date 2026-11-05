@@ -7,7 +7,7 @@ import { dadosDoProduto, zProduto } from './produtos.js';
 
 /*
  * Importação de produtos por planilha (modelo do cadastro de produtos: Nome, Quantidade em estoque, Custo,
- * Preço de venda, Código de barras, Unidade, NCM, CEST, Classificação tributária (cClassTrib) e Categoria; a
+ * Preço de venda, Código de barras, Unidade, Categoria, Grupo tributário, NCM, CEST e Classificação tributária (cClassTrib); a
  * planilha do original, com SKU, pesos, estoque máximo/mínimo e origem, também é aceita e essas colunas ficam de fora).
  * O front lê a planilha e manda as linhas em lotes (o progresso da tela); cada lote é uma transação: as linhas
  * válidas viram produtos simples e as inválidas voltam com os problemas, para a planilha de correção.
@@ -17,6 +17,7 @@ import { dadosDoProduto, zProduto } from './produtos.js';
  *  - o custo vai para o custo atual da Precificação (o custo médio só muda pela compra);
  *  - a unidade é obrigatória e precisa estar cadastrada (sigla ou descrição); em branco, "Unidade (UN)";
  *  - a categoria é procurada pelo nome e, se não existir, é criada;
+ *  - o grupo tributário (opcional) é procurado pelo nome e precisa estar cadastrado (ex.: "Revenda tributada", que toda empresa já tem);
  *  - o código de barras não pode repetir o de outro produto (nem outra linha da planilha).
  *  - o cClassTrib tem 6 dígitos e, com a tabela nacional sincronizada, precisa existir nela.
  */
@@ -36,6 +37,7 @@ const zLinha = z.object({
   categoria: zCelula,
   cest: zCelula,
   cclasstrib: zCelula,
+  grupoTributario: zCelula,
 });
 
 export const zImportarProdutos = z.object({
@@ -67,7 +69,7 @@ const digitos = (v: Celula) => (typeof v === 'number' ? (Number.isInteger(v) ? S
 const COLUNA = {
   nome: 'Nome do produto',
   quantidade: 'Quantidade em estoque',
-  custo: 'Custo médio (preço de compra)',
+  custo: 'Custo atual',
   preco: 'Preço de venda',
   ean: 'Código de barras (GTIN/EAN)',
   unidade: 'Unidade de medida',
@@ -82,6 +84,8 @@ export async function importarProdutos(trx: Trx, d: z.infer<typeof zImportarProd
   const categorias = await trx.selectFrom('estoqueCategorias').select(['id', 'nome']).execute();
   const porNomeCategoria = new Map(categorias.map((c) => [normalizar(c.nome), c.id]));
   // Tabela nacional do cClassTrib (vazia = ainda não sincronizada: confere só o formato)
+  const grupos = await trx.selectFrom('gruposTributarios').select(['id', 'nome']).execute();
+  const porNomeGrupo = new Map(grupos.map((g) => [normalizar(g.nome), g.id]));
   const classTribs = new Set((await trx.selectFrom('cclasstrib').select('codigo').execute()).map((c) => c.codigo));
 
   // Códigos de barras já usados (produtos e linhas da grade) e os desta remessa
@@ -158,6 +162,10 @@ export async function importarProdutos(trx: Trx, d: z.infer<typeof zImportarProd
 
     const categoria = texto(l.categoria).slice(0, 60);
 
+    const grupoTexto = texto(l.grupoTributario);
+    const grupoTributarioId = grupoTexto ? (porNomeGrupo.get(normalizar(grupoTexto)) ?? null) : null;
+    if (grupoTexto && !grupoTributarioId) m.push(`O grupo tributário ${grupoTexto} não está cadastrado. Use o nome de um grupo cadastrado (ex.: Revenda tributada).`);
+
     if (m.length) {
       erros.push({ linha: l.linha, mensagens: m });
       continue;
@@ -172,6 +180,7 @@ export async function importarProdutos(trx: Trx, d: z.infer<typeof zImportarProd
       ncm,
       cest,
       cclasstrib,
+      grupoTributarioId,
       // Com custo, a Precificação abre no markup com o preço digitado (o markup sai do custo e do preço)
       custoAtual: custo || null,
       metodoPreco: custo ? 'markup' : null,

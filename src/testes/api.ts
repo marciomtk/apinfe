@@ -1138,6 +1138,54 @@ try {
     assert.equal(await estoque(acucar.id), 0, 'importar não muda o saldo');
   });
 
+  await passo('ERP: importação de produtos por planilha (válidas viram produtos; estoque por movimentação; erros por linha)', async () => {
+    type P = { id: string; nome: string; estoque: number; valor: number; custoAtual?: number; custoMedio?: number; unidade: string; ean: string; ncm: string; cest: string; categoriaId: string | null; codigo: number };
+    const antes = (await chamar('GET', '/produtos', tokA)).corpo as P[];
+    const r = await chamar('POST', '/produtos/importar', tokA, {
+      arquivo: 'produtos.xlsx',
+      data: '2026-11-05',
+      linhas: [
+        { linha: 2, nome: 'PLANILHA ARROZ 5KG', quantidade: 35, custo: 500, preco: '1.000,50', ean: 7891000000017, unidade: 'unidade', ncm: '1006.30.21', categoria: 'Grãos da planilha', cest: 100200 },
+        { linha: 3, nome: 'PLANILHA FEIJAO', quantidade: '', custo: '', preco: 8, unidade: '', categoria: 'GRAOS DA PLANILHA' },
+        { linha: 4, nome: '', quantidade: 'abc', preco: 'xyz', ean: '7891000000017', unidade: 'Caixote', ncm: '123', cest: '12' },
+        { linha: 5, nome: 'PLANILHA REPETIDO', ean: '7891000000017', quantidade: -1 },
+      ],
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.corpo));
+    assert.equal(r.corpo.importados, 2, JSON.stringify(r.corpo));
+    const erros = r.corpo.erros as { linha: number; mensagens: string[] }[];
+    assert.deepEqual(erros.map((e) => e.linha), [4, 5]);
+    const e4 = erros[0].mensagens.join(' | ');
+    for (const t of [/Nome do produto deve ser obrigatoriamente/, /Quantidade em estoque deve conter somente números/, /Preço de venda deve conter somente números/, /se repete na linha 2/, /Caixote não está cadastrada/, /NCM deve ter 8 dígitos/, /CEST deve ter sete dígitos/])
+      assert.match(e4, t);
+    assert.match(erros[1].mensagens.join(' | '), /não pode ser negativa/);
+
+    const depois = (await chamar('GET', '/produtos', tokA)).corpo as P[];
+    assert.equal(depois.length, antes.length + 2);
+    const arroz = depois.find((p) => p.nome === 'PLANILHA ARROZ 5KG')!;
+    const feijao = depois.find((p) => p.nome === 'PLANILHA FEIJAO')!;
+    assert.deepEqual([arroz.estoque, arroz.valor, arroz.custoAtual, arroz.ean, arroz.ncm, arroz.cest], [35, 1000.5, 500, '7891000000017', '10063021', '01.002.00']);
+    assert.ok(!arroz.custoMedio, 'o custo da planilha é o custo atual; o custo médio só muda pela compra');
+    assert.match(arroz.unidade, /^Unidade \(/, 'a unidade pela descrição, com o rótulo do cadastro');
+    assert.match(feijao.unidade, /Unidade/, 'sem unidade, usa a Unidade');
+    assert.equal(feijao.estoque, 0);
+    assert.ok(arroz.categoriaId && arroz.categoriaId === feijao.categoriaId, 'a categoria nova é criada uma vez e achada sem acento/maiúscula');
+    assert.ok(arroz.codigo > 0 && feijao.codigo > 0 && arroz.codigo !== feijao.codigo, 'código sequencial de cada um');
+
+    // O estoque entrou por uma movimentação de entrada (a origem do saldo)
+    const movs = (await chamar('GET', '/estoque/movimentacoes', tokA)).corpo as { produtoId: string; tipo: string; quantidade: number; descricao: string }[];
+    const doArroz = movs.filter((m) => m.produtoId === arroz.id);
+    assert.deepEqual(doArroz.map((m) => [m.tipo, m.quantidade, m.descricao]), [['entrada', 35, 'Importação da planilha produtos.xlsx']]);
+    assert.ok(!movs.some((m) => m.produtoId === feijao.id), 'sem quantidade, sem movimentação');
+
+    // O EAN agora é de um produto: outra importação com ele é recusada; outra empresa não vê nada
+    const outra = await chamar('POST', '/produtos/importar', tokA, { arquivo: 'x.xlsx', data: '2026-11-05', linhas: [{ linha: 2, nome: 'PLANILHA OUTRO', ean: '7891000000017' }] });
+    assert.equal(outra.corpo.importados, 0);
+    assert.match(outra.corpo.erros[0].mensagens[0], /já está cadastrado no produto PLANILHA ARROZ 5KG/);
+    assert.ok(!((await chamar('GET', '/produtos', tokB)).corpo as P[]).some((p) => p.nome.startsWith('PLANILHA')));
+    assert.equal((await chamar('POST', '/produtos/importar', tokA, { arquivo: '', data: '2026-11-05', linhas: [] })).status, 400);
+  });
+
   await passo('ERP: modelos de etiqueta (medidas, campos posicionados, cabe na folha, isolamento)', async () => {
     const corpo = {
       descricao: 'Gôndola 50x30',

@@ -328,7 +328,7 @@ async function obter(trx: Trx, id: string) {
 
 /* ---------- Cadastro ---------- */
 
-const dadosDoProduto = (d: DadosProduto) => ({
+export const dadosDoProduto = (d: DadosProduto) => ({
   nome: d.nome,
   formato: d.formato,
   valor: d.valor,

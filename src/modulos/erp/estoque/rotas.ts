@@ -5,6 +5,7 @@ import { excluirNome, excluirUnidade, listarNomes, listarUnidades, salvarNome, s
 import { excluirVariacao, listarVariacoes, salvarVariacao, zVariacao } from './variacoes.js';
 import { excluirModelo, listarModelos, salvarModelo, zModeloEtiqueta } from './etiquetas.js';
 import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zImportar, zMovimentacao } from './movimentacoes.js';
+import { importarProdutos, zImportarProdutos } from './importarProdutos.js';
 import { atualizarParcial, atualizarPrecos, atualizarSaldos, definirAtivo, excluirProdutos, listarProdutos, listarProdutosPagina, salvarProduto, zFiltroProdutos, zPrecos, zProduto, zProdutoParcial, zSaldos } from './produtos.js';
 
 const zIds = z.object({ ids: z.array(zUuid).min(1, 'Informe os produtos').max(1000) });
@@ -150,6 +151,12 @@ produtosRotas.post('/ativo', async (req, res) => {
   const { ids, ativo } = validar(zIds.extend({ ativo: z.boolean() }), req.body);
   await noTenant(req, (trx) => definirAtivo(trx, ids, ativo));
   res.sendStatus(204);
+});
+
+// Importação por planilha (um lote de linhas por vez): cria as válidas e devolve { importados, erros: [{ linha, mensagens }] }
+produtosRotas.post('/importar', async (req, res) => {
+  const d = validar(zImportarProdutos, req.body);
+  res.json(await noTenant(req, (trx) => importarProdutos(trx, d)));
 });
 
 // Exclusão em lote: devolve os ids removidos (com as variações)

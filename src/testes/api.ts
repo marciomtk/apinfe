@@ -1186,6 +1186,22 @@ try {
     assert.equal((await chamar('POST', '/produtos/importar', tokA, { arquivo: '', data: '2026-11-05', linhas: [] })).status, 400);
   });
 
+  await passo('ERP: estoque mínimo e máximo gravados no produto (mínimo maior que o máximo → 400; sem saldo próprio, não grava)', async () => {
+    const p = await chamar('POST', '/produtos', tokA, { nome: 'COM MINIMO', estoqueMinimo: 5, estoqueMaximo: 50.5 });
+    assert.equal(p.status, 201, JSON.stringify(p.corpo));
+    assert.deepEqual([p.corpo.estoqueMinimo, p.corpo.estoqueMaximo], [5, 50.5]);
+    const ed = await chamar('PUT', `/produtos/${p.corpo.id}`, tokA, { nome: 'COM MINIMO', estoqueMinimo: 2 });
+    assert.deepEqual([ed.corpo.estoqueMinimo, ed.corpo.estoqueMaximo], [2, undefined], 'máximo vazio volta a não informado');
+    const lista = (await chamar('GET', '/produtos', tokA)).corpo as { id: string; estoqueMinimo?: number }[];
+    assert.equal(lista.find((x) => x.id === p.corpo.id)!.estoqueMinimo, 2);
+    const invertido = await chamar('POST', '/produtos', tokA, { nome: 'INVERTIDO', estoqueMinimo: 10, estoqueMaximo: 5 });
+    assert.equal(invertido.status, 400);
+    assert.ok(invertido.corpo.campos.estoqueMinimo);
+    assert.equal((await chamar('POST', '/produtos', tokA, { nome: 'NEGATIVO', estoqueMinimo: -1 })).status, 400);
+    const semControle = await chamar('POST', '/produtos', tokA, { nome: 'PIZZA', controlaEstoque: false, estoqueMinimo: 3 });
+    assert.equal(semControle.corpo.estoqueMinimo, undefined, 'sem controle de estoque não tem mínimo');
+  });
+
   await passo('ERP: modelos de etiqueta (medidas, campos posicionados, cabe na folha, isolamento)', async () => {
     const corpo = {
       descricao: 'Gôndola 50x30',

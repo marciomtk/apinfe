@@ -819,6 +819,9 @@ export interface EstoqueProdutosTabela extends ColunasTenant {
   markup: DecimalNulo;
   margemDesejada: DecimalNulo;
   despesasVenda: DecimalNulo;
+  /** Estoque mínimo e máximo (null = não informado) */
+  estoqueMinimo: DecimalNulo;
+  estoqueMaximo: DecimalNulo;
   controlaEstoque: Generated<boolean>;
   fichaTecnica: ColumnType<unknown | null, string | null | undefined, string | null>;
   /** Kit: itens da composição (produto simples ou variação = linha da grade) */

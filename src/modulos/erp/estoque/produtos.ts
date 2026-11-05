@@ -71,6 +71,9 @@ export const zProduto = z.object({
   markup: zNumeroNulo.default(null),
   margemDesejada: zNumeroNulo.default(null),
   despesasVenda: zNumeroNulo.default(null),
+  /** Estoque mínimo e máximo (null = não informado; só no produto com saldo próprio) */
+  estoqueMinimo: zNumeroNulo.default(null).refine((v) => v === null || v >= 0, 'Não pode ser negativo'),
+  estoqueMaximo: zNumeroNulo.default(null).refine((v) => v === null || v >= 0, 'Não pode ser negativo'),
   controlaEstoque: z.boolean().default(true),
   fichaTecnica: zFicha.nullish().transform((v) => v ?? null),
   ncm: zTexto(8),
@@ -130,7 +133,7 @@ export const zSaldos = z
 
 const COLUNAS = [
   'id', 'codigo', 'nome', 'formato', 'valor', 'estoque', 'ativo', 'criadoEm', 'ean', 'unidade', 'categoriaId', 'marcaId', 'centroId',
-  'custoMedio', 'custoUltimaCompra', 'custoAtual', 'metodoPreco', 'markup', 'margemDesejada', 'despesasVenda', 'controlaEstoque',
+  'custoMedio', 'custoUltimaCompra', 'custoAtual', 'metodoPreco', 'markup', 'margemDesejada', 'despesasVenda', 'estoqueMinimo', 'estoqueMaximo', 'controlaEstoque',
   'fichaTecnica', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'fotos', 'descricao', 'conversaoAtiva', 'conversoes', 'kit',
 ] as const;
 const COLUNAS_GRADE = ['id', 'produtoId', 'opcao1Id', 'opcao2Id', 'ean', 'custoAtual', 'valor', 'valorManual', 'estoque', 'custoMedio', 'custoUltimaCompra', 'ativo', 'fichaTecnica'] as const;
@@ -139,7 +142,7 @@ type Linha = Record<(typeof COLUNAS)[number], unknown>;
 type LinhaGrade = Record<(typeof COLUNAS_GRADE)[number], unknown>;
 type VariacaoDoProduto = { variacaoId: string; opcoes: string[] };
 
-const NUMERICOS = ['custoMedio', 'custoUltimaCompra', 'custoAtual', 'markup', 'margemDesejada', 'despesasVenda'] as const;
+const NUMERICOS = ['custoMedio', 'custoUltimaCompra', 'custoAtual', 'markup', 'margemDesejada', 'despesasVenda', 'estoqueMinimo', 'estoqueMaximo'] as const;
 
 /** Linha da grade → item do front ("CAMISA TAL - P": as opções vêm em combinacao) */
 function paraItemGrade(g: LinhaGrade) {
@@ -344,6 +347,9 @@ export const dadosDoProduto = (d: DadosProduto) => ({
   markup: d.markup,
   margemDesejada: d.margemDesejada,
   despesasVenda: d.despesasVenda,
+  // Kit, produto com variação e produto sem controle de estoque não têm saldo próprio: sem mínimo/máximo
+  estoqueMinimo: d.formato === 'kit' || d.formato === 'variacao' || !d.controlaEstoque ? null : d.estoqueMinimo,
+  estoqueMaximo: d.formato === 'kit' || d.formato === 'variacao' || !d.controlaEstoque ? null : d.estoqueMaximo,
   controlaEstoque: d.controlaEstoque,
   fichaTecnica: d.fichaTecnica ? JSON.stringify(d.fichaTecnica) : null,
   ncm: d.ncm,
@@ -379,6 +385,8 @@ async function conferirKit(trx: Trx, id: string | null, kit: DadosProduto['kit']
 
 /** Cria ou atualiza o produto (e, com variação, a grade); devolve o produto como ficou */
 export async function salvarProduto(trx: Trx, id: string | null, d: DadosProduto) {
+  if (d.estoqueMinimo !== null && d.estoqueMaximo !== null && d.estoqueMaximo > 0 && d.estoqueMinimo > d.estoqueMaximo)
+    throw requisicaoInvalida('O estoque mínimo não pode ser maior que o máximo', { estoqueMinimo: 'Maior que o estoque máximo' });
   if (d.formato !== 'variacao') d = { ...d, variacoes: [], grade: [] };
   if (d.formato === 'kit') await conferirKit(trx, id, d.kit);
   else d = { ...d, kit: [] };

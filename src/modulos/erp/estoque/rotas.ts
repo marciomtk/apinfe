@@ -173,6 +173,10 @@ produtosRotas.put('/:id', async (req, res) => {
 
 produtosRotas.patch('/:id', async (req, res) => {
   const id = validar(zUuid, req.params.id);
-  const d = validar(zProdutoParcial, req.body);
+  const validado = validar(zProdutoParcial, req.body);
+  // Só os campos enviados: o .partial() ainda aplica os padrões (conversoes: [], conversaoAtiva: false) e,
+  // sem este filtro, gravar só o vínculo com o fornecedor apagava as conversões do produto
+  const enviados = typeof req.body === 'object' && req.body ? req.body : {};
+  const d = Object.fromEntries(Object.entries(validado).filter(([k]) => k in enviados)) as typeof validado;
   res.json(await noTenant(req, (trx) => atualizarParcial(trx, id, d)));
 });

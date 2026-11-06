@@ -1206,6 +1206,22 @@ try {
     assert.equal(semControle.corpo.estoqueMinimo, undefined, 'sem controle de estoque não tem mínimo');
   });
 
+  await passo('ERP: vínculo do produto com o fornecedor (código na nota + conversão); o cadastro do produto não apaga', async () => {
+    const p = await chamar('POST', '/produtos', tokA, { nome: 'COCA COLA LATA 350ML', conversaoAtiva: true, conversoes: [{ id: 'cx12', unidadeCompra: 'Caixa (CX)', fator: 12 }] });
+    assert.equal(p.status, 201, JSON.stringify(p.corpo));
+    assert.equal(p.corpo.fornecedores, undefined, 'produto novo sem vínculo');
+    const vinculos = [{ documento: '07526557000100', fornecedorId: '', codigo: '1687', conversaoId: 'cx12' }];
+    const v = await chamar('PATCH', `/produtos/${p.corpo.id}`, tokA, { fornecedores: vinculos });
+    assert.equal(v.status, 200, JSON.stringify(v.corpo));
+    assert.deepEqual(v.corpo.fornecedores, [{ ...vinculos[0], combinacao: [] }]);
+    assert.deepEqual([v.corpo.conversaoAtiva, v.corpo.conversoes?.length], [true, 1], 'gravar só o vínculo não apaga as conversões');
+    // Editar o produto no cadastro (sem mandar os vínculos) mantém os vínculos
+    const ed = await chamar('PUT', `/produtos/${p.corpo.id}`, tokA, { nome: 'COCA COLA LATA 350ML', valor: 5, conversaoAtiva: true, conversoes: p.corpo.conversoes });
+    assert.equal(ed.status, 200, JSON.stringify(ed.corpo));
+    assert.equal(ed.corpo.fornecedores?.[0]?.codigo, '1687', 'o cadastro não apaga os vínculos');
+    assert.equal((await chamar('PATCH', `/produtos/${p.corpo.id}`, tokA, { fornecedores: [{ documento: '123', codigo: 'x' }] })).status, 400, 'documento inválido');
+  });
+
   await passo('ERP: modelos de etiqueta (medidas, campos posicionados, cabe na folha, isolamento)', async () => {
     const corpo = {
       descricao: 'Gôndola 50x30',

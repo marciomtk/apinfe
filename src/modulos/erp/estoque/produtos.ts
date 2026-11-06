@@ -30,6 +30,14 @@ const zConversao = z.object({
   unidadeCompra: zObrigatorio(60),
   fator: z.coerce.number().positive('O fator precisa ser maior que zero'),
 });
+/** Vínculo com o fornecedor: no fornecedor (CNPJ/CPF), o produto vem com este código e usa esta conversão/variação */
+const zVinculoFornecedor = z.object({
+  documento: z.string().regex(/^\d{11,14}$/, 'Documento inválido'),
+  fornecedorId: z.string().max(64).default(''),
+  codigo: zObrigatorio(60),
+  conversaoId: z.string().max(64).default(''),
+  combinacao: z.array(zUuid).max(2).default([]),
+});
 const zFicha = z.object({ nos: z.array(z.unknown()).max(500), rendimento: z.coerce.number().positive() }).passthrough();
 
 const zItemGrade = z.object({
@@ -83,6 +91,8 @@ export const zProduto = z.object({
   descricao: zTexto(20000).transform((v) => limparHtml(v)),
   conversaoAtiva: z.boolean().default(false),
   conversoes: z.array(zConversao).max(50).default([]),
+  /** Sem informar: mantém os vínculos que o produto já tem (o cadastro não mexe neles; a compra salva é que grava) */
+  fornecedores: z.array(zVinculoFornecedor).max(300).optional(),
   variacoes: z.array(z.object({ variacaoId: zUuid, opcoes: z.array(zUuid).min(1, 'Escolha ao menos uma opção') })).max(2, 'Máximo de 2 variações').default([]),
   grade: z.array(zItemGrade).max(400, 'Máximo de 400 variações').default([]),
   kit: z.array(zItemKit).max(100, 'Máximo de 100 itens no kit').default([]),
@@ -90,7 +100,7 @@ export const zProduto = z.object({
 export type DadosProduto = z.infer<typeof zProduto>;
 
 /** Edição parcial (conversão de unidade criada na compra) */
-export const zProdutoParcial = zProduto.pick({ nome: true, valor: true, ean: true, centroId: true, conversaoAtiva: true, conversoes: true }).partial();
+export const zProdutoParcial = zProduto.pick({ nome: true, valor: true, ean: true, centroId: true, conversaoAtiva: true, conversoes: true, fornecedores: true }).partial();
 
 /**
  * "Atualizar preço de venda" em lote: o preço novo de cada produto (e da linha da grade, no produto com variação),
@@ -134,7 +144,7 @@ export const zSaldos = z
 const COLUNAS = [
   'id', 'codigo', 'nome', 'formato', 'valor', 'estoque', 'ativo', 'criadoEm', 'ean', 'unidade', 'categoriaId', 'marcaId', 'centroId',
   'custoMedio', 'custoUltimaCompra', 'custoAtual', 'metodoPreco', 'markup', 'margemDesejada', 'despesasVenda', 'estoqueMinimo', 'estoqueMaximo', 'controlaEstoque',
-  'fichaTecnica', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'fotos', 'descricao', 'conversaoAtiva', 'conversoes', 'kit',
+  'fichaTecnica', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'fotos', 'descricao', 'conversaoAtiva', 'conversoes', 'fornecedores', 'kit',
 ] as const;
 const COLUNAS_GRADE = ['id', 'produtoId', 'opcao1Id', 'opcao2Id', 'ean', 'custoAtual', 'valor', 'valorManual', 'estoque', 'custoMedio', 'custoUltimaCompra', 'ativo', 'fichaTecnica'] as const;
 
@@ -182,6 +192,7 @@ function paraProduto(l: Linha, variacoes?: VariacaoDoProduto[], grade?: LinhaGra
   if ((l.fotos as unknown[]).length) p.fotos = l.fotos;
   if (l.conversaoAtiva) p.conversaoAtiva = true;
   if ((l.conversoes as unknown[]).length) p.conversoes = l.conversoes;
+  if ((l.fornecedores as unknown[]).length) p.fornecedores = l.fornecedores;
   if (l.formato === 'kit') p.kit = l.kit;
   if (l.formato === 'variacao') {
     p.variacoes = variacoes ?? [];
@@ -359,6 +370,7 @@ export const dadosDoProduto = (d: DadosProduto) => ({
   descricao: d.descricao,
   conversaoAtiva: d.conversaoAtiva,
   conversoes: JSON.stringify(d.conversoes),
+  ...(d.fornecedores && { fornecedores: JSON.stringify(d.fornecedores) }),
   kit: JSON.stringify(d.kit),
 });
 
@@ -461,10 +473,10 @@ async function salvarGrade(trx: Trx, produtoId: string, d: DadosProduto) {
 }
 
 export async function atualizarParcial(trx: Trx, id: string, d: z.infer<typeof zProdutoParcial>) {
-  const { conversoes, ...resto } = d;
+  const { conversoes, fornecedores, ...resto } = d;
   const r = await trx
     .updateTable('estoqueProdutos')
-    .set({ ...resto, ...(conversoes && { conversoes: JSON.stringify(conversoes) }) })
+    .set({ ...resto, ...(conversoes && { conversoes: JSON.stringify(conversoes) }), ...(fornecedores && { fornecedores: JSON.stringify(fornecedores) }) })
     .where('id', '=', id)
     .executeTakeFirst();
   if (!r.numUpdatedRows) throw naoEncontrado('Produto não encontrado');

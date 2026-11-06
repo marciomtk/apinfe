@@ -834,6 +834,8 @@ export interface EstoqueProdutosTabela extends ColunasTenant {
   descricao: Generated<string>;
   conversaoAtiva: Generated<boolean>;
   conversoes: Json<unknown[]>;
+  /** Vínculos com fornecedores (código do produto na nota, conversão e variação de cada um) */
+  fornecedores: ColumnType<unknown[], string | undefined, string>;
 }
 
 /** Grade do produto com variação: uma linha por combinação (EAN, preço, custos e saldo de cada uma) */

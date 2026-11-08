@@ -390,6 +390,34 @@ export interface CertificadosDigitaisTabela {
   atualizadoPor: string | null;
 }
 
+/** Distribuição DF-e por empresa: último NSU e as esperas da SEFAZ */
+export interface NfeDistribuicaoTabela {
+  empresaId: string;
+  ultNsu: Generated<string>;
+  maxNsu: Generated<string>;
+  proximaConsulta: Date | null;
+  bloqueadoAte: Date | null;
+  ultimaConsulta: Date | null;
+  ultimoRetorno: Generated<string>;
+}
+
+/** NF-e emitida por fornecedor contra o CNPJ da empresa (resumo ou XML completo) */
+export interface NotasRecebidasTabela {
+  empresaId: string;
+  chave: string;
+  situacao: Generated<'resumo' | 'completa'>;
+  cnpjEmitente: Generated<string>;
+  nomeEmitente: Generated<string>;
+  numero: Generated<string>;
+  valor: Decimal;
+  dataEmissao: Date | null;
+  cancelada: Generated<boolean>;
+  cienciaEm: Date | null;
+  xml: Generated<string>;
+  recebidaEm: Generated<Date>;
+  atualizadoEm: Generated<Date>;
+}
+
 /** Perfil de acesso do ERP (por empresa): lista de permissões; o Administrador tem tudo */
 export interface PerfisAcessoTabela extends ColunasTenant {
   nome: string;
@@ -907,6 +935,8 @@ export interface Banco {
   empresasMarca: EmpresasMarcaTabela;
   usuariosAvatar: UsuariosAvatarTabela;
   certificadosDigitais: CertificadosDigitaisTabela;
+  nfeDistribuicao: NfeDistribuicaoTabela;
+  notasRecebidas: NotasRecebidasTabela;
   perfisAcesso: PerfisAcessoTabela;
   ibpt: IbptTabela;
   cclasstrib: CclasstribTabela;

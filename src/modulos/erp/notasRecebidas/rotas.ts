@@ -189,7 +189,7 @@ export async function xmlCompleto(abrir: Abrir, empresaId: string, chave: string
   const ler = () =>
     abrir((trx) => trx.selectFrom('notasRecebidas').select(['situacao', 'xml', 'cancelada', 'cienciaEm', 'manifestacao']).where('chave', '=', chave).executeTakeFirst());
   let nota = await ler();
-  if (nota?.situacao === 'completa') return { xml: nota.xml };
+  if (nota?.situacao === 'completa') return { xml: nota.xml, origem: 'local' as const }; // já baixada: não consulta a SEFAZ
   if (nota?.cancelada) throw requisicaoInvalida('Esta nota foi cancelada pelo fornecedor');
   if (nota?.manifestacao === '210220' || nota?.manifestacao === '210240')
     throw requisicaoInvalida('A nota foi manifestada como desconhecida ou não realizada: a SEFAZ não libera o XML');
@@ -222,7 +222,7 @@ export async function xmlCompleto(abrir: Abrir, empresaId: string, chave: string
     await abrir((trx) => marcarCiencia(trx, [chave]));
     nota = await ler();
   }
-  if (nota?.situacao === 'completa') return { xml: nota.xml };
+  if (nota?.situacao === 'completa') return { xml: nota.xml, origem: 'sefaz' as const };
   return { pendente: true as const };
 }
 
@@ -319,7 +319,7 @@ notasRecebidasRotas.post('/sincronizar', async (req, res) => {
   res.json(await umaPorVez(u.tenantId, () => sincronizar(abrir, u.tenantId)));
 });
 
-// POST /api/notas-recebidas/:chave/baixar → 200 { xml } | 202 { pendente: true } (a SEFAZ ainda não liberou).
+// POST /api/notas-recebidas/:chave/baixar → 200 { xml, origem: local|sefaz } | 202 { pendente: true } (a SEFAZ ainda não liberou).
 // Vale também para uma chave que ainda não está na lista ("Baixar XML pela chave").
 notasRecebidasRotas.post('/:chave/baixar', async (req, res) => {
   const chave = lerChave(req.params.chave);

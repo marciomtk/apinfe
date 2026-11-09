@@ -89,16 +89,32 @@ function dataHoraBrasilia(d = new Date(Date.now() - 60_000)) {
   return new Date(d.getTime() - 3 * 3600_000).toISOString().slice(0, 19) + '-03:00';
 }
 
+/** Manifestação do destinatário (Ambiente Nacional) */
+export const EVENTOS_MANIFESTACAO = {
+  '210200': 'Confirmacao da Operacao',
+  '210210': 'Ciencia da Operacao',
+  '210220': 'Desconhecimento da Operacao',
+  '210240': 'Operacao nao Realizada',
+} as const;
+export type TipoManifestacao = keyof typeof EVENTOS_MANIFESTACAO;
+
+/** Texto em XML (e na forma canônica, que escapa igual): & < > */
+const escaparXml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 /** Ciência da Operação em até 20 chaves: devolve cStat/xMotivo de cada uma */
-export async function manifestarCiencia(pem: Pem, cnpj: string, chaves: string[]) {
+export const manifestarCiencia = (pem: Pem, cnpj: string, chaves: string[]) => manifestar(pem, cnpj, chaves, '210210');
+
+/** Evento de manifestação em até 20 chaves (a Operação não Realizada exige justificativa de 15 a 255 caracteres) */
+export async function manifestar(pem: Pem, cnpj: string, chaves: string[], tipo: TipoManifestacao, justificativa = '') {
   const certB64 = pem.cert.match(/-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----/)?.[1].replace(/\s/g, '') ?? '';
   const dh = dataHoraBrasilia();
+  const xJust = tipo === '210240' ? `<xJust>${escaparXml(justificativa.replace(/\s+/g, ' ').trim())}</xJust>` : '';
   const eventos = chaves.map((chave) => {
-    const id = `ID210210${chave}01`;
+    const id = `ID${tipo}${chave}01`;
     const conteudo =
       `<cOrgao>91</cOrgao><tpAmb>1</tpAmb><CNPJ>${cnpj}</CNPJ><chNFe>${chave}</chNFe><dhEvento>${dh}</dhEvento>` +
-      `<tpEvento>210210</tpEvento><nSeqEvento>1</nSeqEvento><verEvento>1.00</verEvento>` +
-      `<detEvento versao="1.00"><descEvento>Ciencia da Operacao</descEvento></detEvento>`;
+      `<tpEvento>${tipo}</tpEvento><nSeqEvento>1</nSeqEvento><verEvento>1.00</verEvento>` +
+      `<detEvento versao="1.00"><descEvento>${EVENTOS_MANIFESTACAO[tipo]}</descEvento>${xJust}</detEvento>`;
     // Forma canônica (C14N) do infEvento: herda o namespace da NF-e, declarado antes dos atributos
     const canonico = `<infEvento xmlns="${NS_NFE}" Id="${id}">${conteudo}</infEvento>`;
     return `<evento versao="1.00"><infEvento Id="${id}">${conteudo}</infEvento>${assinatura(id, canonico, pem.key, certB64)}</evento>`;

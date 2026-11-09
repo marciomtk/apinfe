@@ -1,13 +1,17 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { NFE_GerarDanfe } from '@nfewizard/danfe';
 import { Router } from 'express';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { pemDoCertificadoA1 } from '../../../core/certificado.js';
 import { decifrar } from '../../../core/cifra.js';
-import { ErroApi, requisicaoInvalida } from '../../../core/erros.js';
-import { noTenant, validar, zPaginacao } from '../../../core/http.js';
+import { ErroApi, naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
+import { noTenant, validar, zData, zPaginacao } from '../../../core/http.js';
 import type { Trx } from '../../../db/contexto.js';
 import { tagXml } from '../../../util.js';
-import { distribuir, manifestarCiencia, codigoUf, type DocDistribuido, type Pem } from './sefaz.js';
+import { distribuir, manifestar, manifestarCiencia, codigoUf, EVENTOS_MANIFESTACAO, type DocDistribuido, type Pem, type TipoManifestacao } from './sefaz.js';
 
 /**
  * /api/notas-recebidas — NF-e emitidas por fornecedores contra o CNPJ da empresa ("Importar automaticamente"
@@ -114,6 +118,13 @@ async function guardar(trx: Trx, empresaId: string, doc: DocDistribuido) {
 
 export type Abrir = <T>(fn: (trx: Trx) => Promise<T>) => Promise<T>;
 
+/** Ciência registrada: libera o XML; vira a manifestação da nota se ela ainda não tiver outra */
+async function marcarCiencia(trx: Trx, chaves: string[]) {
+  const agora = new Date();
+  await trx.updateTable('notasRecebidas').set({ cienciaEm: agora }).where('chave', 'in', chaves).where('cienciaEm', 'is', null).execute();
+  await trx.updateTable('notasRecebidas').set({ manifestacao: '210210', manifestacaoEm: agora }).where('chave', 'in', chaves).where('manifestacao', 'is', null).execute();
+}
+
 /** Ciência nas chaves (em lotes de 20); marca as aceitas */
 async function ciencia(abrir: Abrir, ctx: Contexto, chaves: string[]) {
   const resultados: { chave: string; cStat: string; xMotivo: string }[] = [];
@@ -121,7 +132,7 @@ async function ciencia(abrir: Abrir, ctx: Contexto, chaves: string[]) {
     const lote = await manifestarCiencia(ctx.pem, ctx.cnpj, chaves.slice(i, i + CIENCIA_POR_LOTE));
     resultados.push(...lote);
     const ok = lote.filter((r) => CIENCIA_OK.includes(r.cStat)).map((r) => r.chave);
-    if (ok.length) await abrir((trx) => trx.updateTable('notasRecebidas').set({ cienciaEm: new Date() }).where('chave', 'in', ok).execute());
+    if (ok.length) await abrir((trx) => marcarCiencia(trx, ok));
   }
   return resultados;
 }
@@ -167,7 +178,7 @@ export async function sincronizar(abrir: Abrir, empresaId: string, { comCiencia 
   }
 
   const pendentes = await abrir((trx) =>
-    trx.selectFrom('notasRecebidas').select('chave').where('situacao', '=', 'resumo').where('cancelada', '=', false).where('cienciaEm', 'is', null).execute(),
+    trx.selectFrom('notasRecebidas').select('chave').where('situacao', '=', 'resumo').where('cancelada', '=', false).where('cienciaEm', 'is', null).where('manifestacao', 'is', null).execute(),
   );
   const ciencias = comCiencia && pendentes.length ? await ciencia(abrir, ctx, pendentes.map((p) => p.chave)) : [];
   return { documentos, ciencias: ciencias.length, proximaConsulta: proxima };
@@ -175,10 +186,13 @@ export async function sincronizar(abrir: Abrir, empresaId: string, { comCiencia 
 
 /** XML completo da nota: se só houver o resumo, manifesta a ciência e consulta pela chave */
 export async function xmlCompleto(abrir: Abrir, empresaId: string, chave: string) {
-  const ler = () => abrir((trx) => trx.selectFrom('notasRecebidas').select(['situacao', 'xml', 'cancelada', 'cienciaEm']).where('chave', '=', chave).executeTakeFirst());
+  const ler = () =>
+    abrir((trx) => trx.selectFrom('notasRecebidas').select(['situacao', 'xml', 'cancelada', 'cienciaEm', 'manifestacao']).where('chave', '=', chave).executeTakeFirst());
   let nota = await ler();
   if (nota?.situacao === 'completa') return { xml: nota.xml };
   if (nota?.cancelada) throw requisicaoInvalida('Esta nota foi cancelada pelo fornecedor');
+  if (nota?.manifestacao === '210220' || nota?.manifestacao === '210240')
+    throw requisicaoInvalida('A nota foi manifestada como desconhecida ou não realizada: a SEFAZ não libera o XML');
 
   const { ctx, estado } = await abrir(async (trx) => ({ ctx: await contexto(trx), estado: await lerEstado(trx, empresaId) }));
   conferirBloqueio(estado);
@@ -195,26 +209,63 @@ export async function xmlCompleto(abrir: Abrir, empresaId: string, chave: string
   };
 
   // Ciência antes (sem ela a SEFAZ só devolve o resumo); a liberação do XML costuma levar alguns segundos
-  if (!nota?.cienciaEm) {
+  let fezCiencia = false;
+  if (!nota?.cienciaEm && !nota?.manifestacao) {
     const [r] = await ciencia(abrir, ctx, [chave]);
     if (!CIENCIA_OK.includes(r.cStat)) throw new ErroApi(422, `SEFAZ recusou a ciência da operação: ${r.xMotivo} (${r.cStat})`, 'rejeicao_sefaz');
+    fezCiencia = true;
     await new Promise((ok) => setTimeout(ok, 5000));
   }
   nota = await consultar();
+  // Chave nova (baixada pela chave): a linha só nasce na consulta, depois da ciência
+  if (fezCiencia && nota && !nota.cienciaEm) {
+    await abrir((trx) => marcarCiencia(trx, [chave]));
+    nota = await ler();
+  }
   if (nota?.situacao === 'completa') return { xml: nota.xml };
   return { pendente: true as const };
 }
 
-const zChave = z.string().regex(/^\d{44}$/, 'Chave de acesso inválida');
+/** Dígito verificador da chave (módulo 11, pesos 2 a 9 da direita para a esquerda) */
+function dvChave(c: string) {
+  let soma = 0;
+  for (let i = 42, peso = 2; i >= 0; i--, peso = peso === 9 ? 2 : peso + 1) soma += Number(c[i]) * peso;
+  const resto = soma % 11;
+  return resto < 2 ? 0 : 11 - resto;
+}
+const zChave = z
+  .string()
+  .transform((v) => v.replace(/\D/g, ''))
+  .refine((c) => /^\d{44}$/.test(c), 'A chave de acesso tem 44 números')
+  .refine((c) => dvChave(c) === Number(c[43]), 'Chave de acesso inválida (o dígito verificador não confere)')
+  .refine((c) => c.slice(20, 22) === '55', 'A busca pela chave só vale para NF-e (modelo 55)');
+/** Chave da URL: erro com o motivo na mensagem (a tela mostra a mensagem, não o campo) */
+function lerChave(v: unknown) {
+  const r = zChave.safeParse(v);
+  if (!r.success) throw requisicaoInvalida(r.error.issues[0]?.message ?? 'Chave de acesso inválida', { chave: r.error.issues[0]?.message ?? '' });
+  return r.data;
+}
 
 // GET /api/notas-recebidas?pagina&limite&busca → { certificado, estado, itens, total }
 notasRecebidasRotas.get('/', async (req, res) => {
-  const f = validar(zPaginacao.extend({ busca: z.string().trim().max(100).optional() }), req.query);
+  const f = validar(
+    zPaginacao.extend({
+      busca: z.string().trim().max(100).optional(),
+      /** Emissão (AAAA-MM-DD, inclusive) */
+      inicio: zData.optional(),
+      fim: zData.optional(),
+      /** pendente = sem manifestação conclusiva (nenhuma ou só a ciência) */
+      manifestacao: z.enum(['pendente', '210200', '210210', '210220', '210240']).optional(),
+    }),
+    req.query,
+  );
   res.json(
     await noTenant(req, async (trx) => {
       const cert = await trx.selectFrom('certificadosDigitais').select(['validoAte']).executeTakeFirst();
       const estado = await trx.selectFrom('nfeDistribuicao').select(['proximaConsulta', 'bloqueadoAte', 'ultimaConsulta', 'ultimoRetorno']).executeTakeFirst();
       let q = trx.selectFrom('notasRecebidas');
+      if (f.inicio) q = q.where('dataEmissao', '>=', new Date(`${f.inicio}T00:00:00-03:00`));
+      if (f.fim) q = q.where('dataEmissao', '<', new Date(new Date(`${f.fim}T00:00:00-03:00`).getTime() + 86_400_000));
       if (f.busca) {
         const termo = `%${f.busca}%`;
         const digitos = f.busca.replace(/\D/g, '');
@@ -226,9 +277,22 @@ notasRecebidasRotas.get('/', async (req, res) => {
           ]),
         );
       }
+      // Contagem das abas: com o período e a pesquisa, sem a aba
+      const porManifestacao = await q.select(['manifestacao', sql<string>`count(*)`.as('n')]).groupBy('manifestacao').execute();
+      const contar = (m: string | null) => Number(porManifestacao.find((p) => p.manifestacao === m)?.n ?? 0);
+      const contagens = {
+        pendente: contar(null) + contar('210210'),
+        '210200': contar('210200'),
+        '210210': contar('210210'),
+        '210220': contar('210220'),
+        '210240': contar('210240'),
+        todas: porManifestacao.reduce((t, p) => t + Number(p.n), 0),
+      };
+      if (f.manifestacao === 'pendente') q = q.where((eb) => eb.or([eb('manifestacao', 'is', null), eb('manifestacao', '=', '210210')]));
+      else if (f.manifestacao) q = q.where('manifestacao', '=', f.manifestacao);
       const [itens, total] = await Promise.all([
         q
-          .select(['chave', 'situacao', 'cnpjEmitente', 'nomeEmitente', 'numero', 'valor', 'dataEmissao', 'cancelada', 'cienciaEm', 'recebidaEm'])
+          .select(['chave', 'situacao', 'cnpjEmitente', 'nomeEmitente', 'numero', 'valor', 'dataEmissao', 'cancelada', 'cienciaEm', 'manifestacao', 'manifestacaoEm', 'manifestacaoJustificativa', 'recebidaEm'])
           .orderBy(sql`data_emissao desc nulls last`)
           .orderBy('chave')
           .limit(f.limite)
@@ -241,6 +305,7 @@ notasRecebidasRotas.get('/', async (req, res) => {
         estado: estado ?? null,
         itens: itens.map((n) => ({ ...n, valor: Number(n.valor) })),
         total: Number(total.n),
+        contagens,
       };
     }),
   );
@@ -254,12 +319,114 @@ notasRecebidasRotas.post('/sincronizar', async (req, res) => {
   res.json(await umaPorVez(u.tenantId, () => sincronizar(abrir, u.tenantId)));
 });
 
-// POST /api/notas-recebidas/:chave/xml → 200 { xml } | 202 { pendente: true } (a SEFAZ ainda não liberou)
-notasRecebidasRotas.post('/:chave/xml', async (req, res) => {
-  const chave = validar(zChave, req.params.chave);
+// POST /api/notas-recebidas/:chave/baixar → 200 { xml } | 202 { pendente: true } (a SEFAZ ainda não liberou).
+// Vale também para uma chave que ainda não está na lista ("Baixar XML pela chave").
+notasRecebidasRotas.post('/:chave/baixar', async (req, res) => {
+  const chave = lerChave(req.params.chave);
   const u = req.usuario!;
   if (u.escopo !== 'tenant') throw requisicaoInvalida('Somente no ERP');
   const abrir: Abrir = (fn) => noTenant(req, fn);
   const r = await umaPorVez(u.tenantId, () => xmlCompleto(abrir, u.tenantId, chave));
   res.status('pendente' in r ? 202 : 200).json(r);
+});
+
+/** XML completo já recebido (sem ir à SEFAZ) */
+async function xmlGuardado(trx: Trx, chave: string) {
+  const n = await trx.selectFrom('notasRecebidas').select(['situacao', 'xml']).where('chave', '=', chave).executeTakeFirst();
+  if (!n) throw naoEncontrado('Nota não encontrada');
+  if (n.situacao !== 'completa') throw requisicaoInvalida('Só o resumo desta nota foi recebido. Use "Baixar XML" para buscar o XML completo na SEFAZ.');
+  return n.xml;
+}
+
+// GET /api/notas-recebidas/:chave/xml → arquivo XML (só a nota completa)
+notasRecebidasRotas.get('/:chave/xml', async (req, res) => {
+  const chave = lerChave(req.params.chave);
+  const xml = await noTenant(req, (trx) => xmlGuardado(trx, chave));
+  res.setHeader('Content-Disposition', `attachment; filename="${chave}.xml"`);
+  res.type('application/xml').send(xml);
+});
+
+// GET /api/notas-recebidas/:chave/danfe → PDF do DANFE (gerado a partir do XML completo)
+notasRecebidasRotas.get('/:chave/danfe', async (req, res) => {
+  const chave = lerChave(req.params.chave);
+  const xml = await noTenant(req, (trx) => xmlGuardado(trx, chave));
+  const pasta = await fs.mkdtemp(path.join(os.tmpdir(), 'danfe-'));
+  const arquivo = path.join(pasta, `${chave}.pdf`);
+  try {
+    const r = await NFE_GerarDanfe({ data: xml, chave, outputPath: arquivo });
+    if (!r?.success) throw new ErroApi(422, `Não foi possível gerar o DANFE: ${r?.message ?? 'erro desconhecido'}`, 'danfe');
+    const pdf = await pdfPronto(arquivo);
+    res.setHeader('Content-Disposition', `inline; filename="DANFE-${chave}.pdf"`);
+    res.type('application/pdf').send(pdf);
+  } finally {
+    await fs.rm(pasta, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+/** A lib resolve antes de o pdfkit terminar de gravar: espera o tamanho parar de mudar */
+async function pdfPronto(arquivo: string, limiteMs = 15_000) {
+  const inicio = Date.now();
+  let anterior = -1;
+  while (Date.now() - inicio < limiteMs) {
+    const tamanho = await fs.stat(arquivo).then((s) => s.size).catch(() => -1);
+    if (tamanho > 0 && tamanho === anterior) return fs.readFile(arquivo);
+    anterior = tamanho;
+    await new Promise((ok) => setTimeout(ok, 150));
+  }
+  throw new ErroApi(500, 'O DANFE não foi gerado a tempo', 'danfe');
+}
+
+const NOMES_MANIFESTACAO: Record<TipoManifestacao, string> = {
+  '210200': 'Confirmação da operação',
+  '210210': 'Ciência da operação',
+  '210220': 'Desconhecimento da operação',
+  '210240': 'Operação não realizada',
+};
+const TIPOS = Object.keys(EVENTOS_MANIFESTACAO) as [TipoManifestacao, ...TipoManifestacao[]];
+
+// POST /api/notas-recebidas/:chave/manifestar { tipo, justificativa? } → manifestação registrada na SEFAZ
+notasRecebidasRotas.post('/:chave/manifestar', async (req, res) => {
+  const chave = lerChave(req.params.chave);
+  const d = validar(
+    z
+      .object({
+        tipo: z.enum(TIPOS, { error: 'Escolha a manifestação' }),
+        justificativa: z.string().trim().max(255, 'Máximo de 255 caracteres').optional().default(''),
+      })
+      .refine((v) => v.tipo !== '210240' || v.justificativa.length >= 15, { path: ['justificativa'], message: 'Informe a justificativa (mínimo de 15 caracteres)' }),
+    req.body,
+  );
+  const u = req.usuario!;
+  if (u.escopo !== 'tenant') throw requisicaoInvalida('Somente no ERP');
+  const abrir: Abrir = (fn) => noTenant(req, fn);
+  const r = await umaPorVez(u.tenantId, async () => {
+    const { ctx, nota } = await abrir(async (trx) => ({
+      ctx: await contexto(trx),
+      nota: await trx.selectFrom('notasRecebidas').select(['manifestacao', 'cancelada']).where('chave', '=', chave).executeTakeFirst(),
+    }));
+    if (!nota) throw naoEncontrado('Nota não encontrada');
+    if (nota.cancelada) throw requisicaoInvalida('Esta nota foi cancelada pelo fornecedor');
+    if (d.tipo === '210210' && nota.manifestacao && nota.manifestacao !== '210210')
+      throw requisicaoInvalida('A nota já tem uma manifestação conclusiva: a ciência não pode mais ser registrada');
+    const [ret] = await manifestar(ctx.pem, ctx.cnpj, [chave], d.tipo, d.justificativa);
+    // 573 = o mesmo evento já tinha sido registrado
+    if (!CIENCIA_OK.includes(ret.cStat))
+      throw new ErroApi(422, `SEFAZ recusou a ${NOMES_MANIFESTACAO[d.tipo].toLowerCase()}: ${ret.xMotivo} (${ret.cStat})`, 'rejeicao_sefaz');
+    const agora = new Date();
+    await abrir((trx) =>
+      trx
+        .updateTable('notasRecebidas')
+        .set({
+          manifestacao: d.tipo,
+          manifestacaoEm: agora,
+          manifestacaoJustificativa: d.tipo === '210240' ? d.justificativa : '',
+          ...(d.tipo === '210210' || d.tipo === '210200' ? { cienciaEm: agora } : {}),
+          atualizadoEm: agora,
+        })
+        .where('chave', '=', chave)
+        .execute(),
+    );
+    return { chave, manifestacao: d.tipo, manifestacaoEm: agora, mensagem: `${NOMES_MANIFESTACAO[d.tipo]} registrada na SEFAZ` };
+  });
+  res.json(r);
 });

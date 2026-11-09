@@ -413,6 +413,10 @@ export interface NotasRecebidasTabela {
   dataEmissao: Date | null;
   cancelada: Generated<boolean>;
   cienciaEm: Date | null;
+  /** Última manifestação do destinatário (tpEvento) */
+  manifestacao: Generated<'210200' | '210210' | '210220' | '210240' | null>;
+  manifestacaoEm: Generated<Date | null>;
+  manifestacaoJustificativa: Generated<string>;
   xml: Generated<string>;
   recebidaEm: Generated<Date>;
   atualizadoEm: Generated<Date>;

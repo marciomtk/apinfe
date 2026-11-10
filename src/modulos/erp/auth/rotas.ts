@@ -12,6 +12,7 @@ import { env } from '../../../config/env.js';
 import { noTenant, validar, zEmail } from '../../../core/http.js';
 import type { Expression, SqlBool } from 'kysely';
 import type { Trx } from '../../../db/contexto.js';
+import { buscaAutomaticaDoDia } from '../notasRecebidas/rotas.js';
 
 /** /api/auth — login dos usuários do ERP (de cada tenant) e "Esqueci minha senha" */
 export const authErpRotas = Router();
@@ -54,6 +55,8 @@ authErpRotas.post(
     await registrarLogin({ escopo: 'erp', sucesso: ok, login: usuario, tenantId: u?.tenantId, usuario: u && { id: u.id, nome: u.nome, login: u.usuario } });
     if (!ok) throw new ErroApi(401, 'Usuário ou senha inválidos', 'credenciais_invalidas');
     res.json(await sessao(u));
+    // Primeiro acesso do dia: busca automática das NF-e recebidas, em segundo plano
+    buscaAutomaticaDoDia(u.tenantId, u.id);
   },
 );
 
@@ -115,4 +118,6 @@ authErpRotas.get('/eu', autenticar('tenant'), async (req, res) => {
   );
   if (!dados?.ativo || dados.situacao !== 'ativo') throw new ErroApi(401, 'Sessão encerrada. Faça login novamente.', 'sessao_expirada');
   res.json({ usuario: { id: dados.id, nome: dados.nome, usuario: dados.usuario, email: dados.email, perfil: dados.perfil }, empresa: paraEmpresa(dados.empresaId, dados.empresa, dados.empresaRazaoSocial, dados.empresaCodigo) });
+  // Sessão retomada (quem não sai do sistema) também conta como acesso do dia
+  buscaAutomaticaDoDia(dados.empresaId, dados.id);
 });

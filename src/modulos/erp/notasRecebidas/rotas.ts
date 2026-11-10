@@ -5,11 +5,12 @@ import { NFE_GerarDanfe } from '@nfewizard/danfe';
 import { Router } from 'express';
 import { sql } from 'kysely';
 import { z } from 'zod';
+import { exigirAdministrador } from '../../../core/auth/middleware.js';
 import { pemDoCertificadoA1 } from '../../../core/certificado.js';
 import { decifrar } from '../../../core/cifra.js';
 import { ErroApi, naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
 import { noTenant, validar, zData, zPaginacao } from '../../../core/http.js';
-import type { Trx } from '../../../db/contexto.js';
+import { comTenant, type Trx } from '../../../db/contexto.js';
 import { tagXml } from '../../../util.js';
 import { distribuir, manifestar, manifestarCiencia, codigoUf, EVENTOS_MANIFESTACAO, type DocDistribuido, type Pem, type TipoManifestacao } from './sefaz.js';
 
@@ -30,7 +31,14 @@ const CIENCIA_POR_LOTE = 20;
 /** Ciência registrada (135/136) ou já registrada antes (573 — duplicidade de evento) */
 const CIENCIA_OK = ['135', '136', '573'];
 
+/** Consultas pela chave numa busca automática: a SEFAZ limita a consulta por chave (~20 por hora por CNPJ) */
+const MAX_POR_CHAVE = 15;
+/** Depois da ciência a SEFAZ leva alguns segundos para liberar o XML completo */
+const ESPERA_LIBERACAO_MS = 10_000;
+
 const aguarde = (mensagem: string) => new ErroApi(429, mensagem, 'aguarde');
+/** Dia de hoje em Brasília (AAAA-MM-DD) */
+const hojeBr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
 const horaBr = (d: Date) => d.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 /** Uma busca por vez por empresa (o NSU e os limites da SEFAZ não aceitam consultas em paralelo) */
@@ -171,7 +179,8 @@ export async function sincronizar(abrir: Abrir, empresaId: string, { comCiencia 
       for (const d of docs) await guardar(trx, empresaId, d);
       await trx
         .updateTable('nfeDistribuicao')
-        .set({ ultNsu, maxNsu, proximaConsulta: proxima, ultimaConsulta: new Date(), ultimoRetorno: retorno })
+        // Retorno positivo (137/138): a busca do dia está feita, manual ou automática
+        .set({ ultNsu, maxNsu, proximaConsulta: proxima, ultimaConsulta: new Date(), ultimoRetorno: retorno, automaticaEm: hojeBr() })
         .execute();
     });
     if (esgotou) break;
@@ -182,6 +191,97 @@ export async function sincronizar(abrir: Abrir, empresaId: string, { comCiencia 
   );
   const ciencias = comCiencia && pendentes.length ? await ciencia(abrir, ctx, pendentes.map((p) => p.chave)) : [];
   return { documentos, ciencias: ciencias.length, proximaConsulta: proxima };
+}
+
+/**
+ * XML completo das notas que já têm a ciência mas só o resumo, pela chave (as mais recentes primeiro, até `limite`).
+ * As que ficarem para trás chegam sozinhas na próxima busca por NSU: depois da ciência, a SEFAZ também
+ * coloca o procNFe na fila de distribuição do destinatário.
+ */
+async function baixarCompletas(abrir: Abrir, empresaId: string, ctx: Contexto, limite: number) {
+  const chaves = await abrir((trx) =>
+    trx
+      .selectFrom('notasRecebidas')
+      .select('chave')
+      .where('situacao', '=', 'resumo')
+      .where('cancelada', '=', false)
+      .where('cienciaEm', 'is not', null)
+      .where((eb) => eb.or([eb('manifestacao', 'is', null), eb('manifestacao', 'in', ['210200', '210210'])]))
+      .orderBy(sql`data_emissao desc nulls last`)
+      .limit(limite)
+      .execute(),
+  );
+  let baixadas = 0;
+  for (const { chave } of chaves) {
+    const ret = await distribuir(ctx.pem, ctx.cnpj, ctx.uf, { chave });
+    if (ret.cStat === '656') {
+      const ate = new Date(Date.now() + ESPERA_MS);
+      await abrir((trx) => trx.updateTable('nfeDistribuicao').set({ bloqueadoAte: ate, ultimoRetorno: `${ret.cStat} - ${ret.xMotivo}` }).execute());
+      break;
+    }
+    if (ret.cStat !== '138') continue;
+    await abrir(async (trx) => {
+      for (const d of ret.docs) await guardar(trx, empresaId, d);
+    });
+    if (ret.docs.some((d) => d.schema.startsWith('procNFe'))) baixadas++;
+  }
+  return baixadas;
+}
+
+/* ---------- Busca automática (uma vez por dia, disparada pelo primeiro acesso) ---------- */
+
+/** Empresas cuja busca do dia já está resolvida (feita ou desligada): o acesso seguinte nem consulta o banco */
+const resolvidoHoje = new Map<string, string>();
+const buscando = new Set<string>();
+/** Mínimo entre duas tentativas automáticas sem sucesso no mesmo dia */
+const INTERVALO_TENTATIVAS_MS = 60 * 60 * 1000;
+
+/**
+ * Chamada no login e na sessão retomada (sem esperar a resposta): se a empresa ligou a busca automática e ainda
+ * não houve retorno positivo da SEFAZ hoje, busca as notas novas (NSU), manifesta a ciência nos resumos e baixa
+ * os XML. Sem polling: milhares de empresas não ficam consultando a SEFAZ (nem a API) o dia todo.
+ */
+export function buscaAutomaticaDoDia(empresaId: string, usuarioId?: string) {
+  const hoje = hojeBr();
+  if (resolvidoHoje.get(empresaId) === hoje || buscando.has(empresaId)) return;
+  buscando.add(empresaId);
+  executarBuscaAutomatica(empresaId, usuarioId, hoje)
+    .catch((e) => console.error(`Busca automática de NF-e (${empresaId}):`, e))
+    .finally(() => buscando.delete(empresaId));
+}
+
+async function executarBuscaAutomatica(empresaId: string, usuarioId: string | undefined, hoje: string) {
+  const abrir: Abrir = (fn) => comTenant(empresaId, usuarioId, fn);
+  const estado = await abrir((trx) => lerEstado(trx, empresaId));
+  if (!estado.automatica || estado.automaticaEm === hoje) {
+    resolvidoHoje.set(empresaId, hoje);
+    return;
+  }
+  const agora = Date.now();
+  // Espera pedida pela SEFAZ (137/656) ou tentativa recente sem sucesso: um acesso mais tarde tenta de novo
+  if ((estado.bloqueadoAte?.getTime() ?? 0) > agora || (estado.proximaConsulta?.getTime() ?? 0) > agora) return;
+  if ((estado.automaticaTentativa?.getTime() ?? 0) > agora - INTERVALO_TENTATIVAS_MS) return;
+  const anotar = (automaticaRetorno: string) =>
+    abrir((trx) => trx.updateTable('nfeDistribuicao').set({ automaticaTentativa: new Date(), automaticaRetorno }).execute());
+  await anotar('Buscando…');
+
+  try {
+    const r = await umaPorVez(empresaId, async () => {
+      const sinc = await sincronizar(abrir, empresaId);
+      const ctx = await abrir((trx) => contexto(trx));
+      if (sinc.ciencias) await new Promise((ok) => setTimeout(ok, ESPERA_LIBERACAO_MS));
+      const xmls = await baixarCompletas(abrir, empresaId, ctx, MAX_POR_CHAVE);
+      return { ...sinc, xmls };
+    });
+    resolvidoHoje.set(empresaId, hoje);
+    await anotar(
+      r.documentos || r.xmls
+        ? `${r.documentos} documento(s) recebido(s), ${r.ciencias} ciência(s) registrada(s), ${r.xmls} XML(s) baixado(s)`
+        : 'Nenhuma nota nova',
+    );
+  } catch (e) {
+    await anotar(e instanceof Error ? e.message : 'Falha na busca').catch(() => undefined);
+  }
 }
 
 /** XML completo da nota: se só houver o resumo, manifesta a ciência e consulta pela chave */
@@ -309,6 +409,38 @@ notasRecebidasRotas.get('/', async (req, res) => {
       };
     }),
   );
+});
+
+const configuracao = (trx: Trx, empresaId: string) =>
+  lerEstado(trx, empresaId).then((e) => ({
+    automatica: e.automatica,
+    automaticaEm: e.automaticaEm,
+    automaticaTentativa: e.automaticaTentativa,
+    automaticaRetorno: e.automaticaRetorno,
+    ultimaConsulta: e.ultimaConsulta,
+    ultimoRetorno: e.ultimoRetorno,
+  }));
+
+// GET /api/notas-recebidas/configuracao → busca automática (ligada?) e como foi a última
+notasRecebidasRotas.get('/configuracao', async (req, res) => {
+  const u = req.usuario!;
+  if (u.escopo !== 'tenant') throw requisicaoInvalida('Somente no ERP');
+  res.json(await noTenant(req, (trx) => configuracao(trx, u.tenantId)));
+});
+
+// PUT /api/notas-recebidas/configuracao { automatica } → só o administrador; ligar já dispara a busca do dia
+notasRecebidasRotas.put('/configuracao', exigirAdministrador, async (req, res) => {
+  const { automatica } = validar(z.object({ automatica: z.boolean() }), req.body);
+  const u = req.usuario!;
+  if (u.escopo !== 'tenant') throw requisicaoInvalida('Somente no ERP');
+  const r = await noTenant(req, async (trx) => {
+    await lerEstado(trx, u.tenantId);
+    await trx.updateTable('nfeDistribuicao').set({ automatica }).execute();
+    return configuracao(trx, u.tenantId);
+  });
+  resolvidoHoje.delete(u.tenantId);
+  if (automatica) buscaAutomaticaDoDia(u.tenantId, u.id);
+  res.json(r);
 });
 
 // POST /api/notas-recebidas/sincronizar → { documentos, ciencias, proximaConsulta }

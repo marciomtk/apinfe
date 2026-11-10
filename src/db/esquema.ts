@@ -399,6 +399,12 @@ export interface NfeDistribuicaoTabela {
   bloqueadoAte: Date | null;
   ultimaConsulta: Date | null;
   ultimoRetorno: Generated<string>;
+  /** "Importar automaticamente as NF-e recebidas" (busca diária em segundo plano) */
+  automatica: Generated<boolean>;
+  /** Dia (Brasília) da última busca automática com retorno positivo */
+  automaticaEm: Data | null;
+  automaticaTentativa: Date | null;
+  automaticaRetorno: Generated<string>;
 }
 
 /** NF-e emitida por fornecedor contra o CNPJ da empresa (resumo ou XML completo) */

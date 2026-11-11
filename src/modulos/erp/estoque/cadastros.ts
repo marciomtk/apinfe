@@ -109,3 +109,31 @@ export async function excluirUnidade(trx: Trx, id: string) {
   if (n) throw conflito(usos(n, 'esta unidade de medida'));
   await trx.deleteFrom('estoqueUnidades').where('id', '=', id).execute();
 }
+
+/* ---------- Conversões de unidade (da empresa; o produto guarda só as que já usou) ---------- */
+
+export const zConversaoEmpresa = z.object({
+  unidadeCompra: zObrigatorio(60),
+  fator: z.coerce.number().positive('O fator precisa ser maior que zero').max(99_999_999),
+  unidadeVenda: zObrigatorio(60),
+});
+
+const paraConversao = (r: { id: string; unidadeCompra: string; fator: string; unidadeVenda: string }) => ({ ...r, fator: Number(r.fator) });
+
+export async function listarConversoes(trx: Trx) {
+  const l = await trx.selectFrom('estoqueConversoes').select(['id', 'unidadeCompra', 'fator', 'unidadeVenda']).orderBy(sql`lower(unidade_compra)`).orderBy('fator').execute();
+  return l.map(paraConversao);
+}
+
+/** Cadastra; se já existe a mesma (unidades e fator), devolve a existente */
+export async function criarConversao(trx: Trx, d: z.infer<typeof zConversaoEmpresa>) {
+  const existente = await trx
+    .selectFrom('estoqueConversoes')
+    .select(['id', 'unidadeCompra', 'fator', 'unidadeVenda'])
+    .where(sql`lower(unidade_compra)`, '=', d.unidadeCompra.toLowerCase())
+    .where(sql`lower(unidade_venda)`, '=', d.unidadeVenda.toLowerCase())
+    .where('fator', '=', String(d.fator))
+    .executeTakeFirst();
+  if (existente) return paraConversao(existente);
+  return paraConversao(await trx.insertInto('estoqueConversoes').values(d).returning(['id', 'unidadeCompra', 'fator', 'unidadeVenda']).executeTakeFirstOrThrow());
+}

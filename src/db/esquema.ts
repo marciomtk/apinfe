@@ -817,6 +817,13 @@ export interface EstoqueUnidadesTabela extends ColunasTenant {
   ativo: Generated<boolean>;
 }
 
+/** Conversão de unidade da empresa: 1 unidadeCompra = fator unidadeVenda (rótulos "Descrição (SIGLA)") */
+export interface EstoqueConversoesTabela extends ColunasTenant {
+  unidadeCompra: string;
+  fator: ColumnType<string, number | string, number | string>;
+  unidadeVenda: string;
+}
+
 export interface EstoqueMarcasTabela extends ColunasTenant {
   nome: string;
   ativo: Generated<boolean>;
@@ -964,6 +971,7 @@ export interface Banco {
   estoqueCategorias: EstoqueCategoriasTabela;
   estoqueUnidades: EstoqueUnidadesTabela;
   estoqueMarcas: EstoqueMarcasTabela;
+  estoqueConversoes: EstoqueConversoesTabela;
   estoqueVariacoes: EstoqueVariacoesTabela;
   estoqueVariacaoOpcoes: EstoqueVariacaoOpcoesTabela;
   estoqueProdutos: EstoqueProdutosTabela;

@@ -100,7 +100,7 @@ export const zProduto = z.object({
 export type DadosProduto = z.infer<typeof zProduto>;
 
 /** Edição parcial (conversão de unidade criada na compra) */
-export const zProdutoParcial = zProduto.pick({ nome: true, valor: true, ean: true, centroId: true, conversaoAtiva: true, conversoes: true, fornecedores: true }).partial();
+export const zProdutoParcial = zProduto.pick({ nome: true, valor: true, ean: true, unidade: true, centroId: true, conversaoAtiva: true, conversoes: true, fornecedores: true }).partial();
 
 /**
  * "Atualizar preço de venda" em lote: o preço novo de cada produto (e da linha da grade, no produto com variação),

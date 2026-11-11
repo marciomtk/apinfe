@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { noTenant, validar, zUuid } from '../../../core/http.js';
-import { excluirNome, excluirUnidade, listarNomes, listarUnidades, salvarNome, salvarUnidade, zCategoria, zUnidade } from './cadastros.js';
+import { criarConversao, excluirNome, excluirUnidade, listarConversoes, listarNomes, listarUnidades, salvarNome, salvarUnidade, zCategoria, zConversaoEmpresa, zUnidade } from './cadastros.js';
 import { excluirVariacao, listarVariacoes, salvarVariacao, zVariacao } from './variacoes.js';
 import { excluirModelo, listarModelos, salvarModelo, zModeloEtiqueta } from './etiquetas.js';
 import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zImportar, zMovimentacao } from './movimentacoes.js';
@@ -52,6 +52,15 @@ estoqueRotas.delete('/unidades/:id', async (req, res) => {
   const id = validar(zUuid, req.params.id);
   await noTenant(req, (trx) => excluirUnidade(trx, id));
   res.sendStatus(204);
+});
+
+/** Conversões de unidade da empresa (o combo da compra lista todas) */
+estoqueRotas.get('/conversoes', async (req, res) => {
+  res.json(await noTenant(req, listarConversoes));
+});
+estoqueRotas.post('/conversoes', async (req, res) => {
+  const d = validar(zConversaoEmpresa, req.body);
+  res.status(201).json(await noTenant(req, (trx) => criarConversao(trx, d)));
 });
 
 estoqueRotas.get('/variacoes', async (req, res) => {

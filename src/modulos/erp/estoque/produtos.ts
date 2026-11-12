@@ -558,8 +558,9 @@ export async function excluirProdutos(trx: Trx, ids: string[]) {
         .executeTakeFirst());
     const kit = await trx.selectFrom('estoqueProdutos').select('nome').where('id', 'not in', ids).where(sql<boolean>`kit::text like ${padrao}`).executeTakeFirst();
     const os = await trx.selectFrom('ordensServico').select('numero').where(sql<boolean>`dados::text like ${padrao}`).executeTakeFirst();
+    const compra = await trx.selectFrom('compras').select('numero').where(sql<boolean>`dados::text like ${padrao}`).executeTakeFirst();
     const mov = await trx.selectFrom('estoqueMovimentacoes').select('id').where('produtoId', '=', id).executeTakeFirst();
-    if (!ficha && !kit && !os && !mov) continue;
+    if (!ficha && !kit && !os && !compra && !mov) continue;
     const { nome } = await trx.selectFrom('estoqueProdutos').select('nome').where('id', '=', id).executeTakeFirstOrThrow();
     throw conflito(
       ficha
@@ -568,7 +569,9 @@ export async function excluirProdutos(trx: Trx, ids: string[]) {
           ? `Não é possível excluir "${nome}": está na composição do kit "${kit.nome}". Inative se não quiser mais usar.`
           : os
             ? `Não é possível excluir "${nome}": está na ordem de serviço nº ${os.numero}. Inative se não quiser mais usar.`
-            : `Não é possível excluir "${nome}": tem movimentações de estoque. Inative se não quiser mais usar.`,
+            : compra
+              ? `Não é possível excluir "${nome}": está na compra nº ${compra.numero}. Inative se não quiser mais usar.`
+              : `Não é possível excluir "${nome}": tem movimentações de estoque. Inative se não quiser mais usar.`,
     );
   }
   const removidos = await trx.deleteFrom('estoqueProdutos').where('id', 'in', ids).returning('id').execute();

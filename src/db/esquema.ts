@@ -772,6 +772,25 @@ export interface ContasPadraoTabela extends ColunasTenant {
   contaId: string | null;
 }
 
+/** Compra (cotação, pedido ou compra): colunas com regra/busca/ordenação; o resto em `dados` (migração 0073) */
+export interface ComprasTabela extends ColunasTenant {
+  numero: number;
+  movimento: Generated<'cotacao' | 'pedido' | 'compra'>;
+  tipoCompra: Generated<string>;
+  fornecedorId: string | null;
+  fornecedorNome: Generated<string>;
+  nf: Generated<string>;
+  referencia: Generated<string>;
+  chaveNfe: string | null;
+  dataCompra: Data;
+  dataRecebimento: Data | null;
+  total: ColumnType<string, number | string | undefined, number | string>;
+  despesaId: string | null;
+  /** Quando foi lançada no sistema (a importada do navegador mantém a data dela) */
+  lancadaEm: Generated<Date>;
+  dados: ColumnType<Record<string, unknown>, string | undefined, string>;
+}
+
 /** Ordem de serviço: colunas com regra/busca; o resto da OS em `dados` (migração 0044) */
 export interface OrdensServicoTabela extends ColunasTenant {
   numero: number;
@@ -990,6 +1009,7 @@ export interface Banco {
   contaCaixaUsuarios: ContaCaixaUsuariosTabela;
   caixaSessoes: CaixaSessoesTabela;
   ordensServico: OrdensServicoTabela;
+  compras: ComprasTabela;
   agendamentosRelatorio: AgendamentosRelatorioTabela;
   agendamentosRelatorioEnvios: AgendamentosRelatorioEnviosTabela;
   contasPadrao: ContasPadraoTabela;

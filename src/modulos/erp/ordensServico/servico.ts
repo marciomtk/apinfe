@@ -66,6 +66,9 @@ function separar(d: OsEntrada) {
 
 /** Cria (com o próximo número da empresa) ou altera a OS (o número não muda) */
 export async function salvarOrdem(trx: Trx, id: string, d: OsEntrada) {
+  // A OS pode ser aberta sem itens (guia de entrada, carro no pátio); concluída (faturada) precisa de ao menos um
+  const itens = (l: unknown) => (Array.isArray(l) ? l.length : 0);
+  if (d.situacao === 'concluida' && !itens(d.servicos) && !itens(d.produtos)) throw conflito('Informe ao menos um serviço ou produto para faturar a ordem de serviço.');
   const atual = await trx.selectFrom('ordensServico').select(['id', 'dados']).where('id', '=', id).executeTakeFirst();
   // Comissão dos itens calculada aqui (o que o front mandar nesse campo é ignorado)
   const campos = separar(await aplicarComissoes(trx, d, d.situacao === 'concluida', atual?.dados));

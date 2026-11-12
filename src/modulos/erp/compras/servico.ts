@@ -182,10 +182,16 @@ export async function excluirCompra(trx: Trx, id: string) {
  * Importa as compras que estavam só no navegador (uma vez): mantém id, número e a data de lançamento; número já
  * usado ganha um novo; NF-e já importada fica de fora. Depois acerta a sequência para continuar do maior número.
  */
-export const zImportarCompras = z.object({ compras: z.array(zCompra).max(5000) });
-export async function importarCompras(trx: Trx, compras: CompraEntrada[]) {
+export const zImportarCompras = z.object({ compras: z.array(z.unknown()).max(5000) });
+export async function importarCompras(trx: Trx, brutas: unknown[]) {
+  // Uma a uma: a compra antiga com algum campo inválido fica de fora sem impedir as outras
+  const validas = brutas.flatMap((b) => {
+    const r = zCompra.safeParse(b);
+    return r.success ? [r.data] : [];
+  });
+  const invalidas = brutas.length - validas.length;
   let importadas = 0;
-  for (const c of [...compras].sort((a, b) => a.numero - b.numero)) {
+  for (const c of validas.sort((a, b) => a.numero - b.numero)) {
     if (await trx.selectFrom('compras').select('id').where('id', '=', c.id).executeTakeFirst()) continue;
     if (c.chaveNfe && (await trx.selectFrom('compras').select('id').where('chaveNfe', '=', c.chaveNfe).executeTakeFirst())) continue;
     const usado = c.numero > 0 && (await trx.selectFrom('compras').select('id').where('numero', '=', c.numero).executeTakeFirst());
@@ -203,5 +209,5 @@ export async function importarCompras(trx: Trx, compras: CompraEntrada[]) {
     }
     importadas++;
   }
-  return { importadas };
+  return { importadas, invalidas };
 }

@@ -470,6 +470,35 @@ async function xmlGuardado(trx: Trx, chave: string) {
   return n.xml;
 }
 
+// POST /api/notas-recebidas/xml { xml } → guarda o XML de uma nota importada manualmente (Importar XML da compra):
+// a nota fica completa, e o DANFE e o XML passam a sair pela chave, como as baixadas da SEFAZ
+notasRecebidasRotas.post('/xml', async (req, res) => {
+  const { xml } = validar(z.object({ xml: z.string().min(100).max(900_000) }), req.body);
+  if (!/<NFe[\s>]/.test(xml) || !/<infNFe[\s>]/.test(xml)) throw requisicaoInvalida('O arquivo não é o XML de uma NF-e');
+  const chave = tagXml(xml, 'chNFe') ?? xml.match(/<infNFe[^>]*\sId="NFe(\d{44})"/)?.[1];
+  if (!chave || !/^\d{44}$/.test(chave)) throw requisicaoInvalida('Chave de acesso não encontrada no XML');
+  const u = req.usuario!;
+  if (u.escopo !== 'tenant') throw requisicaoInvalida('Somente no ERP');
+  const dados = {
+    situacao: 'completa' as const,
+    cnpjEmitente: tagXml(xml, 'CNPJ') ?? tagXml(xml, 'CPF') ?? '',
+    nomeEmitente: tagXml(xml, 'xNome') ?? '',
+    numero: tagXml(xml, 'nNF') ?? String(Number(chave.slice(25, 34))),
+    valor: Number(tagXml(xml, 'vNF') ?? 0),
+    dataEmissao: tagXml(xml, 'dhEmi') ? new Date(tagXml(xml, 'dhEmi')!) : null,
+    xml,
+    atualizadoEm: new Date(),
+  };
+  await noTenant(req, (trx) =>
+    trx
+      .insertInto('notasRecebidas')
+      .values({ empresaId: u.tenantId, chave, cienciaEm: null, ...dados })
+      .onConflict((oc) => oc.columns(['empresaId', 'chave']).doUpdateSet(dados))
+      .execute(),
+  );
+  res.json({ chave });
+});
+
 // GET /api/notas-recebidas/:chave/xml → arquivo XML (só a nota completa)
 notasRecebidasRotas.get('/:chave/xml', async (req, res) => {
   const chave = lerChave(req.params.chave);

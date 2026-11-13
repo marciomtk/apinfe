@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { exigirMaster } from '../../../core/auth/middleware.js';
 import { naPlataforma, validar } from '../../../core/http.js';
 import { ErroApi } from '../../../core/erros.js';
-import { listarModelos, testarIa } from '../../../core/ia.js';
+import { lerCaptcha, listarModelos, testarIa } from '../../../core/ia.js';
+import { capturarCaptchaSefazBa } from '../../../core/captchaSefazBa.js';
 import { configIa, excluirIa, salvarIa, statusIa, zIa } from './servico.js';
 
 /** /api/plataforma/ia — chave e modelo da IA de leitura de documentos (só master; a chave nunca volta) */
@@ -34,4 +35,13 @@ iaPlataformaRotas.post('/testar', async (req, res) => {
   const c = await naPlataforma(req, configIa);
   if (!c) throw new ErroApi(409, 'A IA ainda não foi configurada', 'ia_nao_configurada');
   res.json(await testarIa(c));
+});
+
+// POST /api/plataforma/ia/captcha-sefaz-ba → { texto, imagem } (Tarefas: baixa o captcha da consulta de NFC-e da SEFAZ-BA e lê com a IA)
+iaPlataformaRotas.post('/captcha-sefaz-ba', async (req, res) => {
+  const c = await naPlataforma(req, configIa);
+  if (!c) throw new ErroApi(409, 'A IA ainda não foi configurada (Ferramentas → Inteligência artificial)', 'ia_nao_configurada');
+  const img = await capturarCaptchaSefazBa();
+  const texto = await lerCaptcha(c, img);
+  res.json({ texto, imagem: `data:${img.tipoMime};base64,${img.conteudo.toString('base64')}`, modelo: c.modelo });
 });

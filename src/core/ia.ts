@@ -242,3 +242,34 @@ export function limparHtml(html: string): string {
     .trim()
     .slice(0, 20_000);
 }
+
+/* =========================== Leitura de captcha (Tarefas do /adm) =========================== */
+
+/** Lê os caracteres de uma imagem de captcha; devolve só letras e números, sem espaços */
+export async function lerCaptcha(c: ConfigIa, imagem: { tipoMime: string; conteudo: Buffer }): Promise<string> {
+  const res = await chamar(
+    `${base()}/v1beta/models/${encodeURIComponent(c.modelo)}:generateContent`,
+    c.chave,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { inline_data: { mime_type: imagem.tipoMime, data: imagem.conteudo.toString('base64') } },
+              { text: 'A imagem é um código de verificação (letras e números). Responda só com os caracteres, na ordem, sem espaços e sem mais nenhum texto.' },
+            ],
+          },
+        ],
+        generationConfig: { temperature: 0 },
+      }),
+    },
+    'Falha ao ler o captcha com IA',
+  );
+  if (!res.ok) throw await erroProvedor(res, 'Falha ao ler o captcha com IA');
+  const corpo = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+  const texto = (corpo.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').replace(/[^0-9a-z]/gi, '').slice(0, 20);
+  if (!texto) throw new ErroApi(502, 'A IA não conseguiu ler o captcha. Tente de novo.', 'ia_resposta_invalida');
+  return texto;
+}

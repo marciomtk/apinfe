@@ -109,7 +109,10 @@ function linhaDaCategoria(cat: Categoria | undefined, todas: Categoria[]): strin
 
 export interface FatoDre {
   linha: string;
+  /** Agrupa as linhas de categoria (duas categorias com o mesmo nome não se misturam) */
+  categoriaId: string;
   categoria: string;
+  categoriaSuperior: string;
   centro: string;
   mes: string;
   valor: number;
@@ -174,16 +177,19 @@ export async function fatosDre(trx: Trx, de: string, ate: string): Promise<FatoD
       const mes = o.competencia.slice(0, 7);
       for (const p of partes) {
         const cat = categorias.find((c) => c.id === p.categoriaId);
+        const pai = cat?.paiId ? categorias.find((c) => c.id === cat.paiId) : undefined;
         fatos.push({
           linha: linhaDaCategoria(cat, categorias),
+          categoriaId: cat?.id ?? EM_BRANCO,
           categoria: cat?.nome ?? EM_BRANCO,
+          categoriaSuperior: pai?.nome ?? EM_BRANCO,
           centro: nomeCentro(p.centroId),
           mes,
           valor: d.tipo === 'receita' ? Math.abs(p.valor) : -Math.abs(p.valor),
         });
         // Recebimento marcado como perda: a perda entra como despesa comercial "Perdas com clientes"
         if (d.tipo === 'receita' && o.perda > 0.001)
-          fatos.push({ linha: '04.1', categoria: PERDAS_CLIENTES, centro: nomeCentro(p.centroId), mes, valor: -Math.abs(o.perda * (o.valor ? p.valor / o.valor : 1)) });
+          fatos.push({ linha: '04.1', categoriaId: PERDAS_CLIENTES, categoria: PERDAS_CLIENTES, categoriaSuperior: PERDAS_CLIENTES, centro: nomeCentro(p.centroId), mes, valor: -Math.abs(o.perda * (o.valor ? p.valor / o.valor : 1)) });
       }
     }
   }
@@ -204,6 +210,12 @@ export function somaDre(fatos: FatoDre[], codigo: string, pred: (f: FatoDre) => 
   const dentro = codigo.length === 2 ? (f: FatoDre) => f.linha.startsWith(`${codigo}.`) : (f: FatoDre) => f.linha === codigo;
   return fatos.filter((f) => dentro(f) && pred(f)).reduce((s, f) => s + f.valor, 0);
 }
+
+/** Mês anterior do calendário ("2026-10" → "2026-09") */
+export const mesAnterior = (m: string) => {
+  const [a, mm] = m.split('-').map(Number);
+  return mm === 1 ? `${a - 1}-12` : `${a}-${String(mm - 1).padStart(2, '0')}`;
+};
 
 export const MESES_CURTOS = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 export const rotuloMes = (m: string) => `${MESES_CURTOS[Number(m.slice(5, 7)) - 1]}/${m.slice(0, 4)}`;

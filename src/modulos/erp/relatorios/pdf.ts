@@ -2,7 +2,7 @@ import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData } from 'jspdf-autotable';
 import type { Trx } from '../../../db/contexto.js';
 import { relatorioComissoes } from '../ordensServico/comissoes.js';
-import { ESTRUTURA_DRE, SEM_CENTRO, fatosDre, mesesEntre, rotuloMes, somaDre, type FatoDre } from './dre.js';
+import { ESTRUTURA_DRE, SEM_CENTRO, fatosDre, mesAnterior, mesesEntre, rotuloMes, somaDre, type FatoDre } from './dre.js';
 
 /*
  * Relatórios que o agendador sabe gerar no servidor (PDF A4 no padrão de impressão do ERP: cabeçalho com a
@@ -159,13 +159,18 @@ const estiloTabela = {
 
 type ModoDre = 'analise' | 'gerencial' | 'centros';
 
-function pdfDre(doc: jsPDF, modo: ModoDre, titulo: string, fatos: FatoDre[], c: Contexto) {
+/**
+ * `fatosBase` pode trazer o mês anterior ao período (base da análise horizontal);
+ * as colunas e os totais usam só os meses do período.
+ */
+function pdfDre(doc: jsPDF, modo: ModoDre, titulo: string, fatosBase: FatoDre[], c: Contexto) {
   const y = cabecalho(doc, titulo, c, [
     ['Período (competência)', `${dataBr(c.de)} a ${dataBr(c.ate)}`],
     ['Envio automático', 'Agendador de relatórios'],
     ['Impresso em', agoraBr()],
   ]);
   const meses = mesesEntre(c.de, c.ate);
+  const fatos = fatosBase.filter((f) => meses.includes(f.mes));
   const noMes = (m: string) => (f: FatoDre) => f.mes === m;
   const centros = [...new Set(fatos.map((f) => f.centro))].sort((a, b) => (a === SEM_CENTRO ? 1 : b === SEM_CENTRO ? -1 : a.localeCompare(b, 'pt-BR')));
   const colCentros = centros.length ? centros : [SEM_CENTRO];
@@ -174,12 +179,13 @@ function pdfDre(doc: jsPDF, modo: ModoDre, titulo: string, fatos: FatoDre[], c: 
   const celulas = (codigo: string, pred: (f: FatoDre) => boolean): string[] => {
     const s = (p: (f: FatoDre) => boolean) => somaDre(fatos, codigo, (f) => p(f) && pred(f));
     if (modo === 'centros') return [...colCentros.map((ct) => brl(s((f) => f.centro === ct))), brl(s(() => true))];
-    const porMes = meses.flatMap((m, i) => {
+    const porMes = meses.flatMap((m) => {
       const v = s(noMes(m));
       if (modo !== 'analise') return [brl(v)];
       const rb = receitaBruta(m);
-      const antes = i > 0 ? s(noMes(meses[i - 1])) : 0;
-      return [brl(v), pct(rb ? v / rb : 0), pct(i > 0 && antes ? (v - antes) / Math.abs(antes) : 0)];
+      // AH como na tela: sobre o mês anterior do calendário (mesmo fora do período); sem valor nele, "—"
+      const antes = somaDre(fatosBase, codigo, (f) => f.mes === mesAnterior(m) && pred(f));
+      return [brl(v), pct(rb ? v / rb : 0), Math.abs(antes) < 0.005 ? '—' : pct((v - antes) / Math.abs(antes))];
     });
     // Mais de um mês: coluna com o total do período
     return meses.length > 1 && modo === 'gerencial' ? [...porMes, brl(s(() => true))] : porMes;
@@ -200,8 +206,15 @@ function pdfDre(doc: jsPDF, modo: ModoDre, titulo: string, fatos: FatoDre[], c: 
       if (modo === 'centros') {
         for (const m of meses) linhas.push({ rotulo: `      ${rotuloMes(m)}`, tipo: 'folha', valores: celulas(s.codigo, noMes(m)) });
       } else {
-        const cats = [...new Set(fatos.filter((f) => f.linha === s.codigo).map((f) => f.categoria))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
-        for (const cat of cats) linhas.push({ rotulo: `      ${cat}`, tipo: 'folha', valores: celulas(s.codigo, (f) => f.categoria === cat) });
+        // Uma linha por categoria (pelo id); nome repetido no subgrupo leva a categoria superior junto
+        const cats = [...new Map(fatos.filter((f) => f.linha === s.codigo).map((f) => [f.categoriaId, f])).values()].sort((a, b) => a.categoria.localeCompare(b.categoria, 'pt-BR'));
+        const repetido = (x: FatoDre) => cats.filter((y) => y.categoria === x.categoria).length > 1;
+        for (const cat of cats)
+          linhas.push({
+            rotulo: `      ${repetido(cat) ? `${cat.categoria} (${cat.categoriaSuperior})` : cat.categoria}`,
+            tipo: 'folha',
+            valores: celulas(s.codigo, (f) => f.categoriaId === cat.categoriaId),
+          });
       }
     }
   }
@@ -312,7 +325,8 @@ export async function gerarRelatorioPdf(trx: Trx, chave: string, c: Contexto): P
   const modo = chave.startsWith('dre-') ? (chave.slice(4) as ModoDre) : null;
   // DRE com muitas colunas (análise ou vários meses/centros) sai em paisagem
   const doc = novoDoc(!!modo);
-  if (modo) pdfDre(doc, modo, rel.nome, await fatosDre(trx, c.de, c.ate), c);
+  // Análise horizontal: carrega também o mês anterior ao período (base de comparação do 1º mês)
+  if (modo) pdfDre(doc, modo, rel.nome, await fatosDre(trx, modo === 'analise' ? `${mesAnterior(c.de.slice(0, 7))}-01` : c.de, c.ate), c);
   else await pdfComissoes(doc, trx, c);
   rodape(doc, c);
   return Buffer.from(doc.output('arraybuffer'));

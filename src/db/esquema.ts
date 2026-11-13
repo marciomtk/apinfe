@@ -67,6 +67,8 @@ export interface TenantsTabela {
   osCampos: ColumnType<CampoOS[], string | undefined, string>;
   /** Frota de veículos no cadastro do cliente (oficinas) */
   habilitarFrota: Generated<boolean>;
+  /** Itens do checklist do veículo impresso pela OS (com a frota habilitada) */
+  osChecklist: ColumnType<string[], string | undefined, string>;
   criadoEm: Auto<Date>;
   atualizadoEm: Auto<Date>;
 }

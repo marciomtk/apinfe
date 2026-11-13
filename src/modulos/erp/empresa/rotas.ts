@@ -33,7 +33,7 @@ const lerEmpresa = async (trx: Trx, tenantId: string) => {
     .select([
       't.tipoPessoa', 't.documento', 't.razaoSocial', 't.nome', 't.inscricaoEstadual', 't.email', 't.telefone',
       't.cep', 't.logradouro', 't.numero', 't.complemento', 't.bairro', 't.cidade', 't.cidadeIbge', 't.uf',
-      't.cnae', 'c.descricao as cnaeDescricao', 't.dataFundacao', 't.regime', 't.optanteMei', 't.vendeProduto', 't.vendeServico', 't.vendeGourmet', 't.osCampos', 't.habilitarFrota',
+      't.cnae', 'c.descricao as cnaeDescricao', 't.dataFundacao', 't.regime', 't.optanteMei', 't.vendeProduto', 't.vendeServico', 't.vendeGourmet', 't.osCampos', 't.habilitarFrota', 't.osChecklist',
     ])
     .where('t.id', '=', tenantId)
     .executeTakeFirstOrThrow();
@@ -52,6 +52,7 @@ const lerEmpresa = async (trx: Trx, tenantId: string) => {
     vendeGourmet: t.vendeGourmet,
     osCampos: t.osCampos ?? [],
     habilitarFrota: t.habilitarFrota,
+    osChecklist: t.osChecklist ?? [],
     endereco: { cep: t.cep, logradouro: t.logradouro, numero: t.numero, complemento: t.complemento, bairro: t.bairro, cidade: t.cidade, cidadeIbge: t.cidadeIbge, uf: t.uf },
     telefone: t.telefone,
     email: t.email,
@@ -93,6 +94,8 @@ const zEmpresa = z
       .default([]),
     /** Frota de veículos no cadastro do cliente (só vale para quem vende serviço) */
     habilitarFrota: z.boolean().default(false),
+    /** Itens do checklist do veículo (impresso pela OS); sem a lista, mantém a gravada */
+    osChecklist: z.array(z.string().trim().min(1).max(60)).max(80, 'Use no máximo 80 itens no checklist').optional(),
     endereco: z.object({
       cep: z.string().transform((v) => v.replace(/\D/g, '')).pipe(z.string().length(8, 'CEP inválido')),
       logradouro: zObrigatorio(200),
@@ -136,6 +139,7 @@ empresaRotas.put('/', exigirAdministrador, async (req, res) => {
         vendeServico: d.vendeServico,
         vendeGourmet: d.vendeGourmet,
         habilitarFrota: d.vendeServico && d.habilitarFrota,
+        ...(d.osChecklist ? { osChecklist: JSON.stringify([...new Set(d.osChecklist)]) } : {}),
         osCampos: JSON.stringify(d.osCampos.map((c) => ({ ...c, mascara: c.usarMascara ? c.mascara : '' }))),
         cep: d.endereco.cep,
         logradouro: d.endereco.logradouro,

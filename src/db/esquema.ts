@@ -69,6 +69,8 @@ export interface TenantsTabela {
   habilitarFrota: Generated<boolean>;
   /** Itens do checklist do veículo impresso pela OS (com a frota habilitada) */
   osChecklist: ColumnType<string[], string | undefined, string>;
+  /** Itens do checklist da moto */
+  osChecklistMoto: ColumnType<string[], string | undefined, string>;
   criadoEm: Auto<Date>;
   atualizadoEm: Auto<Date>;
 }

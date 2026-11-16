@@ -499,6 +499,16 @@ try {
     assert.equal(log.usuarioLogin, 'adm.a');
     assert.equal(log.tenantId, tenantA);
     assert.equal((log.depois as Record<string, unknown>).cnae, '4721-1/02');
+    // Termos e garantia da OS: fica só negrito e listas (sem script, atributos, links ou títulos)
+    const termos = await chamar('PUT', '/empresa', tokA, {
+      ...corpo,
+      vendeServico: true,
+      osTermos: '<p style="text-align: center">Garantia de <b>90 dias</b><script>alert(1)</script></p><ul><li onclick="x()">Peças</li></ul><h2><a href="https://x.com">Ver</a></h2>',
+    });
+    assert.equal(termos.status, 200, JSON.stringify(termos.corpo));
+    assert.equal(termos.corpo.osTermos, '<p>Garantia de <strong>90 dias</strong></p><ul><li>Peças</li></ul>Ver');
+    assert.equal((await chamar('PUT', '/empresa', tokA, corpo)).corpo.osTermos, termos.corpo.osTermos, 'sem o campo, mantém o gravado');
+    assert.equal((await chamar('PUT', '/empresa', tokA, { ...corpo, osTermos: '<p><br></p>' })).corpo.osTermos, '', 'texto vazio vira vazio');
 
     // Marca: PNG gerado aqui (quadrado e não quadrado)
     const zlib = await import('node:zlib');

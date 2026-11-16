@@ -6,6 +6,7 @@ import { naoAutenticado, requisicaoInvalida } from '../../../core/erros.js';
 import { noTenant, validar, zData, zEmail, zObrigatorio, zTexto } from '../../../core/http.js';
 import { assumirUsuario, comPlataforma, type Trx } from '../../../db/contexto.js';
 import { pngLivre, pngQuadrado } from '../../../core/imagens.js';
+import { limparHtml } from '../../../core/ia.js';
 
 /**
  * /api/empresa — "Configurar dados da empresa" no ERP: a empresa do usuário logado.
@@ -33,7 +34,7 @@ const lerEmpresa = async (trx: Trx, tenantId: string) => {
     .select([
       't.tipoPessoa', 't.documento', 't.razaoSocial', 't.nome', 't.inscricaoEstadual', 't.email', 't.telefone',
       't.cep', 't.logradouro', 't.numero', 't.complemento', 't.bairro', 't.cidade', 't.cidadeIbge', 't.uf',
-      't.cnae', 'c.descricao as cnaeDescricao', 't.dataFundacao', 't.regime', 't.optanteMei', 't.vendeProduto', 't.vendeServico', 't.vendeGourmet', 't.osCampos', 't.habilitarFrota', 't.osChecklist', 't.osChecklistMoto',
+      't.cnae', 'c.descricao as cnaeDescricao', 't.dataFundacao', 't.regime', 't.optanteMei', 't.vendeProduto', 't.vendeServico', 't.vendeGourmet', 't.osCampos', 't.habilitarFrota', 't.osChecklist', 't.osChecklistMoto', 't.osTermos',
     ])
     .where('t.id', '=', tenantId)
     .executeTakeFirstOrThrow();
@@ -54,6 +55,7 @@ const lerEmpresa = async (trx: Trx, tenantId: string) => {
     habilitarFrota: t.habilitarFrota,
     osChecklist: t.osChecklist ?? [],
     osChecklistMoto: t.osChecklistMoto ?? [],
+    osTermos: t.osTermos ?? '',
     endereco: { cep: t.cep, logradouro: t.logradouro, numero: t.numero, complemento: t.complemento, bairro: t.bairro, cidade: t.cidade, cidadeIbge: t.cidadeIbge, uf: t.uf },
     telefone: t.telefone,
     email: t.email,
@@ -64,6 +66,18 @@ const lerEmpresa = async (trx: Trx, tenantId: string) => {
 empresaRotas.get('/', async (req, res) => {
   res.json(await noTenant(req, (trx) => lerEmpresa(trx, req.usuario!.escopo === 'tenant' ? req.usuario!.tenantId : '')));
 });
+
+/** Termos da OS: só parágrafo, quebra, negrito e listas, sem atributos; texto vazio vira '' */
+export function limparTermos(html: string): string {
+  const limpo = limparHtml(html)
+    .replace(/<(\/?)b>/gi, '<$1strong>')
+    .replace(/<\/?([a-z0-9]+)[^>]*>/gi, (tag, nome: string) => {
+      const n = nome.toLowerCase();
+      if (!['p', 'br', 'strong', 'ul', 'ol', 'li'].includes(n)) return '';
+      return tag.startsWith('</') ? `</${n}>` : `<${n}>`;
+    });
+  return limpo.replace(/<[^>]*>|&nbsp;/g, '').trim() ? limpo : '';
+}
 
 const zEmpresa = z
   .object({
@@ -99,6 +113,8 @@ const zEmpresa = z
     osChecklist: z.array(z.string().trim().min(1).max(60)).max(80, 'Use no máximo 80 itens no checklist').optional(),
     /** Itens do checklist da moto; sem a lista, mantém a gravada */
     osChecklistMoto: z.array(z.string().trim().min(1).max(60)).max(80, 'Use no máximo 80 itens no checklist').optional(),
+    /** Termos e garantia impressos na OS (HTML com negrito e listas); sem o campo, mantém o gravado */
+    osTermos: z.string().max(20_000, 'Texto grande demais').optional(),
     endereco: z.object({
       cep: z.string().transform((v) => v.replace(/\D/g, '')).pipe(z.string().length(8, 'CEP inválido')),
       logradouro: zObrigatorio(200),
@@ -143,6 +159,7 @@ empresaRotas.put('/', exigirAdministrador, async (req, res) => {
         vendeGourmet: d.vendeGourmet,
         habilitarFrota: d.vendeServico && d.habilitarFrota,
         ...(d.osChecklist ? { osChecklist: JSON.stringify([...new Set(d.osChecklist)]) } : {}),
+        ...(d.osTermos !== undefined ? { osTermos: limparTermos(d.osTermos) } : {}),
         ...(d.osChecklistMoto ? { osChecklistMoto: JSON.stringify([...new Set(d.osChecklistMoto)]) } : {}),
         osCampos: JSON.stringify(d.osCampos.map((c) => ({ ...c, mascara: c.usarMascara ? c.mascara : '' }))),
         cep: d.endereco.cep,

@@ -71,6 +71,8 @@ export interface TenantsTabela {
   osChecklist: ColumnType<string[], string | undefined, string>;
   /** Itens do checklist da moto */
   osChecklistMoto: ColumnType<string[], string | undefined, string>;
+  /** Termos e garantia impressos na OS (HTML só com negrito e listas) */
+  osTermos: Generated<string>;
   criadoEm: Auto<Date>;
   atualizadoEm: Auto<Date>;
 }

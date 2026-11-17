@@ -1931,6 +1931,46 @@ try {
     assert.equal(((await chamar('GET', '/ordens-servico', tokA)).corpo as Os[]).some((x) => x.id === o1.id), false);
   });
 
+  await passo('ERP: orçamentos de serviço (número próprio, sem faturamento, conversão em OS e vínculo)', async () => {
+    type Orc = { id: string; numero: number; situacao: string; dataInicio: string; dataPrevista: string; osId?: string; osNumero?: number; servicos: { descricao: string }[]; receitaId?: string };
+    const orc = {
+      id: randomUUID(),
+      numero: 0,
+      situacao: 'aberto',
+      clienteId: pessoaA,
+      dataInicio: '2026-11-17',
+      dataPrevista: '2026-11-24',
+      servicos: [{ id: 'x', descricao: 'Revisão', quantidade: 1, valorUnitario: 200 }],
+      produtos: [],
+      // Campos de OS que o orçamento não tem: a API descarta
+      receitaId: randomUUID(),
+      estoqueBaixado: true,
+    };
+    const c = await chamar('PUT', `/orcamentos-servico/${orc.id}`, tokA, orc);
+    assert.equal(c.status, 200, JSON.stringify(c.corpo));
+    const salvo = c.corpo as Orc & { estoqueBaixado?: boolean };
+    assert.equal(salvo.numero, 1, 'numeração própria do orçamento');
+    assert.equal(salvo.dataPrevista, '2026-11-24', 'validade');
+    assert.equal(salvo.receitaId, undefined, 'sem conta a receber');
+    assert.equal(salvo.estoqueBaixado, undefined, 'sem baixa de estoque');
+    assert.equal((await chamar('PUT', `/orcamentos-servico/${orc.id}`, tokA, { ...salvo, situacao: 'convertido' })).status, 400, 'convertido sem a OS');
+    // Conversão: a OS gravada e o orçamento com o vínculo (a lista traz o número da OS)
+    const os = { id: randomUUID(), numero: 0, situacao: 'aberta', clienteId: pessoaA, dataInicio: '2026-11-17', servicos: salvo.servicos, produtos: [], orcamentoId: orc.id };
+    const osSalva = (await chamar('PUT', `/ordens-servico/${os.id}`, tokA, os)).corpo as { numero: number };
+    const conv = await chamar('PUT', `/orcamentos-servico/${orc.id}`, tokA, { ...salvo, situacao: 'convertido', osId: os.id });
+    assert.equal(conv.status, 200, JSON.stringify(conv.corpo));
+    const lista = (await chamar('GET', '/orcamentos-servico', tokA)).corpo as Orc[];
+    assert.equal(lista[0].osNumero, osSalva.numero, 'número da OS gerada');
+    assert.equal((await chamar('PUT', `/orcamentos-servico/${randomUUID()}`, tokA, { ...orc, id: undefined, osId: randomUUID() })).status, 404, 'OS inexistente');
+    // OS excluída: o orçamento perde o vínculo e continua
+    assert.equal((await chamar('DELETE', `/ordens-servico/${os.id}`, tokA)).status, 204);
+    assert.equal(((await chamar('GET', '/orcamentos-servico', tokA)).corpo as Orc[])[0].osId, undefined);
+    // Outra empresa não vê nem exclui
+    assert.equal(((await chamar('GET', '/orcamentos-servico', tokB)).corpo as Orc[]).length, 0);
+    assert.equal((await chamar('DELETE', `/orcamentos-servico/${orc.id}`, tokB)).status, 404);
+    assert.equal((await chamar('DELETE', `/orcamentos-servico/${orc.id}`, tokA)).status, 204);
+  });
+
   await passo('ERP: comissão por usuário nos itens da OS (serviços × produtos, desconto rateado, relatório)', async () => {
     type U = { id: string; nome: string; usuario: string; email: string; perfilAcessoId: string; notificacoes: boolean; ativo: boolean; comissaoProdutos: number; comissaoServicos: number };
     type Item = { id: string; comissao?: { percentual: number; valor: number } };

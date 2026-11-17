@@ -808,6 +808,17 @@ export interface OrdensServicoTabela extends ColunasTenant {
   dados: ColumnType<Record<string, unknown>, string, string>;
 }
 
+/** Orçamento de serviço: réplica da OS sem faturamento nem estoque; vira OS (os_id) — migração 0078 */
+export interface OrcamentosServicoTabela extends ColunasTenant {
+  numero: number;
+  situacao: Generated<'aberto' | 'aprovado' | 'recusado' | 'convertido'>;
+  clienteId: string | null;
+  data: Data;
+  validade: Data | null;
+  osId: string | null;
+  dados: ColumnType<Record<string, unknown>, string, string>;
+}
+
 /** Agendador de relatórios: envio por e-mail (PDF) com recorrência */
 export interface AgendamentosRelatorioTabela extends ColunasTenant {
   nome: string;
@@ -1015,6 +1026,7 @@ export interface Banco {
   contaCaixaUsuarios: ContaCaixaUsuariosTabela;
   caixaSessoes: CaixaSessoesTabela;
   ordensServico: OrdensServicoTabela;
+  orcamentosServico: OrcamentosServicoTabela;
   compras: ComprasTabela;
   agendamentosRelatorio: AgendamentosRelatorioTabela;
   agendamentosRelatorioEnvios: AgendamentosRelatorioEnviosTabela;

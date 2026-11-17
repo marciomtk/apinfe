@@ -819,6 +819,16 @@ export interface OrcamentosServicoTabela extends ColunasTenant {
   dados: ColumnType<Record<string, unknown>, string, string>;
 }
 
+/** Cadastro de serviços (OS e orçamento) */
+export interface ServicosTabela extends ColunasTenant {
+  descricao: string;
+  codigoInterno: Generated<string>;
+  tipo: Generated<'prestado' | 'tomado' | 'prestado_tomado'>;
+  valor: Decimal;
+  custo: Decimal;
+  ativo: Generated<boolean>;
+}
+
 /** Agendador de relatórios: envio por e-mail (PDF) com recorrência */
 export interface AgendamentosRelatorioTabela extends ColunasTenant {
   nome: string;
@@ -1027,6 +1037,7 @@ export interface Banco {
   caixaSessoes: CaixaSessoesTabela;
   ordensServico: OrdensServicoTabela;
   orcamentosServico: OrcamentosServicoTabela;
+  servicos: ServicosTabela;
   compras: ComprasTabela;
   agendamentosRelatorio: AgendamentosRelatorioTabela;
   agendamentosRelatorioEnvios: AgendamentosRelatorioEnviosTabela;

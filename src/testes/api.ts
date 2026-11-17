@@ -1971,6 +1971,41 @@ try {
     assert.equal((await chamar('DELETE', `/orcamentos-servico/${orc.id}`, tokA)).status, 204);
   });
 
+  await passo('ERP: cadastro de serviços (paginado, busca do combo, situação, exclusão, importação)', async () => {
+    type Sv = { id: string; codigo: number; descricao: string; tipo: string; valor: number; custo: number; ativo: boolean };
+    type Pagina = { itens: Sv[]; total: number; contagens: Record<string, number>; existe: boolean };
+    const pagina = async (q = '', tok = tokA) => (await chamar('GET', `/servicos/pagina?${q}`, tok)).corpo as Pagina;
+    assert.equal((await pagina()).existe, false, 'empresa sem serviços');
+    assert.equal((await chamar('POST', '/servicos', tokA, { descricao: '  ', valor: 10 })).status, 400, 'nome obrigatório');
+    const a = await chamar('POST', '/servicos', tokA, { descricao: 'Alinhamento', codigoInterno: 'AL1', valor: 80.555, custo: 20 });
+    assert.equal(a.status, 201, JSON.stringify(a.corpo));
+    assert.equal(a.corpo.valor, 80.56, 'valor em centavos');
+    assert.ok(a.corpo.codigo > 0, 'código da empresa');
+    const t = (await chamar('POST', '/servicos', tokA, { descricao: 'Frete terceirizado', tipo: 'tomado', valor: 30 })).corpo as Sv;
+    const b = (await chamar('POST', '/servicos', tokA, { descricao: 'Balanceamento', valor: 50 })).corpo as Sv;
+    const p1 = await pagina('limite=2&ordem=descricao');
+    assert.deepEqual([p1.total, p1.itens.length, p1.itens[0].descricao], [3, 2, 'Alinhamento'], 'paginado e ordenado');
+    assert.equal((await pagina('busca=al1')).total, 1, 'busca pelo código interno');
+    // Combo da OS: sem "tomado" nem inativo; o já escolhido vem pelo id
+    assert.equal((await chamar('PATCH', '/servicos/situacao', tokA, { ids: [b.id], ativo: false })).corpo.alterados, 1);
+    assert.deepEqual((await pagina('aba=inativo')).contagens, { todos: 3, ativo: 2, inativo: 1 });
+    const combo = (await chamar('GET', '/servicos/busca', tokA)).corpo as Sv[];
+    assert.deepEqual(combo.map((s) => s.descricao), ['Alinhamento'], 'só prestado e ativo');
+    assert.equal(((await chamar('GET', `/servicos/busca?busca=zzz&ids=${b.id}`, tokA)).corpo as Sv[])[0]?.id, b.id, 'escolhido pelo id');
+    const alt = await chamar('PUT', `/servicos/${a.corpo.id}`, tokA, { descricao: 'Alinhamento 3D', valor: 90, custo: 25, ativo: true });
+    assert.deepEqual([alt.status, alt.corpo.descricao, alt.corpo.codigo], [200, 'Alinhamento 3D', a.corpo.codigo], 'alterado, mesmo código');
+    // Outra empresa não vê nem altera
+    assert.equal((await pagina('', tokB)).total, 0);
+    assert.equal((await chamar('PUT', `/servicos/${a.corpo.id}`, tokB, { descricao: 'x' })).status, 404);
+    // Importação do navegador: mantém o id e ignora o que já existe
+    const local = { id: randomUUID(), codigo: 7, descricao: 'Troca de óleo', valor: 40, ativo: true, criadoEm: '2026-11-01T00:00:00Z' };
+    assert.equal((await chamar('POST', '/servicos/importar', tokA, { servicos: [local, { ...t }] })).corpo.importados, 1);
+    assert.equal((await chamar('POST', '/servicos/importar', tokA, { servicos: [local] })).corpo.importados, 0, 'importa uma vez só');
+    assert.ok((await pagina('busca=óleo')).itens.some((s) => s.id === local.id));
+    assert.equal((await chamar('DELETE', '/servicos', tokA, { ids: [b.id, t.id, local.id] })).corpo.excluidos, 3);
+    assert.equal((await pagina()).total, 1);
+  });
+
   await passo('ERP: comissão por usuário nos itens da OS (serviços × produtos, desconto rateado, relatório)', async () => {
     type U = { id: string; nome: string; usuario: string; email: string; perfilAcessoId: string; notificacoes: boolean; ativo: boolean; comissaoProdutos: number; comissaoServicos: number };
     type Item = { id: string; comissao?: { percentual: number; valor: number } };

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Trx } from '../../../db/contexto.js';
 import { requisicaoInvalida } from '../../../core/erros.js';
+import { semAcento } from '../../municipios.js';
 
 /*
  * Comissões da OS. Cada item (serviço ou produto) tem um responsável (usuário). Quando a OS é concluída/faturada,
@@ -77,9 +78,11 @@ export async function aplicarComissoes<T extends Record<string, unknown>>(trx: T
   return { ...os, servicos: calcular(d.servicos, anterior?.servicos, 'servicos'), produtos: calcular(d.produtos, anterior?.produtos, 'produtos') };
 }
 
-/** Usuários que podem ser responsáveis por itens da OS (ativos) */
-export function listarResponsaveis(trx: Trx) {
-  return trx.selectFrom('usuarios').select(['id', 'nome']).where('ativo', '=', true).orderBy('nome').execute();
+/** Usuários que podem ser responsáveis por itens da OS (ativos); `busca` filtra por nome ou login, sem acento */
+export async function listarResponsaveis(trx: Trx, busca = '') {
+  const lista = await trx.selectFrom('usuarios').select(['id', 'nome', 'usuario']).where('ativo', '=', true).orderBy('nome').execute();
+  const termo = semAcento(busca.trim());
+  return lista.filter((u) => !termo || semAcento(`${u.nome} ${u.usuario}`).includes(termo)).map(({ id, nome }) => ({ id, nome }));
 }
 
 /* ---------- Relatório ---------- */

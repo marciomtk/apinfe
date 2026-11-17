@@ -1952,6 +1952,10 @@ try {
     assert.deepEqual([r.corpo.comissaoServicos, r.corpo.comissaoProdutos], [10, 5]);
     assert.equal((await comissao(op, 101, 5)).status, 400, 'percentual acima de 100');
     assert.ok(((await chamar('GET', '/ordens-servico/responsaveis', tokA)).corpo as { id: string }[]).some((u) => u.id === op.id), 'responsáveis = usuários');
+    // Busca no servidor: parte do nome, sem diferenciar acento e maiúscula
+    const pedaco = op.nome.slice(0, 3).toUpperCase();
+    assert.ok(((await chamar('GET', `/ordens-servico/responsaveis?busca=${encodeURIComponent(pedaco)}`, tokA)).corpo as { id: string }[]).some((u) => u.id === op.id), 'busca pelo nome');
+    assert.equal(((await chamar('GET', '/ordens-servico/responsaveis?busca=zzqqxx', tokA)).corpo as unknown[]).length, 0, 'busca sem resultado');
 
     // Bruto 250 (serviço 2 × 100 + produto 50), desconto R$ 25 → cada item vale 90% na base da comissão
     const os = {

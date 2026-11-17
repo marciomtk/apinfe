@@ -12,9 +12,10 @@ ordensServicoRotas.get('/', async (req, res) => {
   res.json(await noTenant(req, listarOrdens));
 });
 
-// GET /api/ordens-servico/responsaveis → usuários ativos que podem ser responsáveis pelos itens
+// GET /api/ordens-servico/responsaveis?busca= → usuários ativos que podem ser responsáveis pelos itens
 ordensServicoRotas.get('/responsaveis', async (req, res) => {
-  res.json(await noTenant(req, listarResponsaveis));
+  const busca = typeof req.query.busca === 'string' ? req.query.busca.slice(0, 100) : '';
+  res.json(await noTenant(req, (trx) => listarResponsaveis(trx, busca)));
 });
 
 // GET /api/ordens-servico/comissoes?de=&ate=&usuarioId= → comissões das OS concluídas no período (só administrador)

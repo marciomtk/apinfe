@@ -2063,6 +2063,29 @@ try {
     assert.equal((await pagina('', tokB)).itens.some((v) => todas.itens.some((x) => x.id === v.id)), false, 'outra empresa não vê');
   });
 
+  await passo('ERP: configuração de emissão de NF-e e NFC-e na API (CSC cifrado, só o administrador altera)', async () => {
+    const ler = async (tok = tokA) => (await chamar('GET', '/configuracao-notas', tok)).corpo;
+    assert.deepEqual(await ler(), { nfe: null, nfce: null }, 'empresa nova sem configuração');
+    assert.equal((await chamar('PUT', '/configuracao-notas/nfce', tokA, { idCsc: '1', csc: '' })).status, 400, 'CSC obrigatório na primeira vez');
+    const nfce = await chamar('PUT', '/configuracao-notas/nfce', tokA, { jaEmite: false, idCsc: '000001', csc: 'TOKEN-SECRETO' });
+    assert.equal(nfce.status, 200, JSON.stringify(nfce.corpo));
+    assert.deepEqual(nfce.corpo.nfce, { jaEmite: false, idCsc: '000001', serie: '1', ultimoNumero: '0', cscConfigurado: true });
+    assert.ok(!JSON.stringify(await ler()).includes('TOKEN-SECRETO'), 'o CSC nunca volta');
+    // Em branco mantém o CSC já informado
+    assert.equal((await chamar('PUT', '/configuracao-notas/nfce', tokA, { jaEmite: true, idCsc: '000002', csc: '', serie: '2', ultimoNumero: '150' })).corpo.nfce.cscConfigurado, true);
+    assert.equal((await chamar('PUT', '/configuracao-notas/nfe', tokA, { jaEmitiu: true, serie: '', ultimoNumero: '10' })).status, 400, 'série obrigatória');
+    assert.deepEqual((await chamar('PUT', '/configuracao-notas/nfe', tokA, { jaEmitiu: true, serie: '1', ultimoNumero: '10' })).corpo.nfe, { jaEmitiu: true, serie: '1', ultimoNumero: '10' });
+    // Importação do navegador não sobrescreve o que já está na API
+    const imp = (await chamar('POST', '/configuracao-notas/importar', tokA, { nfe: { jaEmitiu: false, serie: '', ultimoNumero: '' }, nfce: { jaEmite: false, idCsc: '9', csc: 'X' } })).corpo;
+    assert.equal(imp.nfce.idCsc, '000002');
+    assert.equal(imp.nfe.ultimoNumero, '10');
+    // Outra empresa: importa a dela
+    assert.deepEqual(await ler(tokB), { nfe: null, nfce: null }, 'por empresa');
+    const impB = (await chamar('POST', '/configuracao-notas/importar', tokB, { nfce: { jaEmite: false, idCsc: '7', csc: 'B' } })).corpo;
+    assert.equal(impB.nfce.idCsc, '7');
+    assert.equal(impB.nfe, null);
+  });
+
   await passo('ERP: favoritos do usuário (menus e relatórios, por usuário, importação do navegador)', async () => {
     type F = { tipo: string; chave: string; rotulo: string };
     const lista = async (tok = tokA) => (await chamar('GET', '/favoritos', tok)).corpo as F[];

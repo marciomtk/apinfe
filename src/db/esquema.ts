@@ -829,6 +829,13 @@ export interface ServicosTabela extends ColunasTenant {
   ativo: Generated<boolean>;
 }
 
+/** Configuração de emissão de NF-e e NFC-e (uma linha por empresa; CSC cifrado) */
+export interface ConfiguracaoNotasTabela extends ColunasTenant {
+  nfe: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
+  nfce: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
+  nfceCscCifrado: ColumnType<string | null, string | null | undefined, string | null>;
+}
+
 /** Favoritos do usuário: menus (chave = rota) e relatórios (chave = nome) */
 export interface FavoritosUsuarioTabela extends ColunasTenant {
   usuarioId: string;
@@ -1047,6 +1054,7 @@ export interface Banco {
   orcamentosServico: OrcamentosServicoTabela;
   servicos: ServicosTabela;
   favoritosUsuario: FavoritosUsuarioTabela;
+  configuracaoNotas: ConfiguracaoNotasTabela;
   compras: ComprasTabela;
   agendamentosRelatorio: AgendamentosRelatorioTabela;
   agendamentosRelatorioEnvios: AgendamentosRelatorioEnviosTabela;

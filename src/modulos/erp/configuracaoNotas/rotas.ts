@@ -1,0 +1,95 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { exigirAdministrador } from '../../../core/auth/middleware.js';
+import { cifrar } from '../../../core/cifra.js';
+import { requisicaoInvalida } from '../../../core/erros.js';
+import { noTenant, validar } from '../../../core/http.js';
+import type { Trx } from '../../../db/contexto.js';
+
+/**
+ * /api/configuracao-notas — configuração de emissão de NF-e e NFC-e da empresa logada.
+ * Todos leem (o PDV confere se falta algo); só o administrador altera. O CSC da NFC-e nunca volta: a resposta
+ * diz apenas se ele já foi informado (cscConfigurado).
+ */
+export const configuracaoNotasRotas = Router();
+
+const zNumero = z.string().trim().max(9).regex(/^\d*$/, 'Só números');
+const zNfe = z
+  .object({ jaEmitiu: z.boolean().default(false), serie: zNumero.default(''), ultimoNumero: zNumero.default('') })
+  .refine((d) => !d.jaEmitiu || (d.serie && d.ultimoNumero), { message: 'Informe a série e o número da última nota', path: ['serie'] })
+  .refine((d) => !d.serie || Number(d.serie) <= 889, { message: 'Série de 0 a 889', path: ['serie'] });
+const zNfce = z
+  .object({
+    jaEmite: z.boolean().default(false),
+    idCsc: z.string().trim().min(1, 'Campo obrigatório').max(20),
+    /** Em branco mantém o CSC já informado */
+    csc: z.string().trim().max(60).default(''),
+    serie: zNumero.default('1'),
+    ultimoNumero: zNumero.default('0'),
+  })
+  .refine((d) => !d.jaEmite || (d.serie && d.ultimoNumero), { message: 'Informe a série e o número da última nota', path: ['serie'] });
+
+type Nfce = { jaEmite: boolean; idCsc: string; serie: string; ultimoNumero: string };
+
+async function ler(trx: Trx) {
+  const c = await trx.selectFrom('configuracaoNotas').select(['nfe', 'nfce', 'nfceCscCifrado']).executeTakeFirst();
+  return {
+    nfe: (c?.nfe as { jaEmitiu: boolean; serie: string; ultimoNumero: string } | null) ?? null,
+    nfce: c?.nfce ? { ...(c.nfce as Nfce), cscConfigurado: !!c.nfceCscCifrado } : null,
+  };
+}
+
+async function gravar(trx: Trx, valores: { nfe?: string; nfce?: string; nfceCscCifrado?: string }) {
+  await trx
+    .insertInto('configuracaoNotas')
+    .values(valores)
+    .onConflict((oc) => oc.column('tenantId').doUpdateSet(valores))
+    .execute();
+}
+
+configuracaoNotasRotas.get('/', async (req, res) => {
+  res.json(await noTenant(req, ler));
+});
+
+configuracaoNotasRotas.put('/nfe', exigirAdministrador, async (req, res) => {
+  const d = validar(zNfe, req.body);
+  res.json(
+    await noTenant(req, async (trx) => {
+      await gravar(trx, { nfe: JSON.stringify(d) });
+      return ler(trx);
+    }),
+  );
+});
+
+configuracaoNotasRotas.put('/nfce', exigirAdministrador, async (req, res) => {
+  const { csc, ...d } = validar(zNfce, req.body);
+  res.json(
+    await noTenant(req, async (trx) => {
+      const atual = await trx.selectFrom('configuracaoNotas').select('nfceCscCifrado').executeTakeFirst();
+      if (!csc && !atual?.nfceCscCifrado) throw requisicaoInvalida('Informe o CSC', { csc: 'Campo obrigatório' });
+      await gravar(trx, { nfce: JSON.stringify(d), ...(csc ? { nfceCscCifrado: cifrar(csc) } : {}) });
+      return ler(trx);
+    }),
+  );
+});
+
+/** Importação única do que estava no navegador: só preenche o que a empresa ainda não configurou */
+configuracaoNotasRotas.post('/importar', exigirAdministrador, async (req, res) => {
+  const b = validar(z.object({ nfe: z.unknown().optional(), nfce: z.unknown().optional() }), req.body);
+  res.json(
+    await noTenant(req, async (trx) => {
+      const atual = await ler(trx);
+      const nfe = !atual.nfe && b.nfe ? zNfe.safeParse(b.nfe) : null;
+      const nfce = !atual.nfce && b.nfce ? zNfce.safeParse(b.nfce) : null;
+      const valores: { nfe?: string; nfce?: string; nfceCscCifrado?: string } = {};
+      if (nfe?.success) valores.nfe = JSON.stringify(nfe.data);
+      if (nfce?.success && nfce.data.csc) {
+        const { csc, ...resto } = nfce.data;
+        valores.nfce = JSON.stringify(resto);
+        valores.nfceCscCifrado = cifrar(csc);
+      }
+      if (Object.keys(valores).length) await gravar(trx, valores);
+      return ler(trx);
+    }),
+  );
+});

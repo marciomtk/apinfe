@@ -102,6 +102,38 @@ export function listarUnidades(trx: Trx) {
   return trx.selectFrom('estoqueUnidades').select(['id', 'sigla', 'descricao', 'ativo']).orderBy(sql`lower(descricao)`).execute();
 }
 
+export const zFiltroUnidades = zPaginacao.extend({
+  busca: z.string().trim().max(100).optional(),
+  aba: z.enum(['ativo', 'inativo', 'todos']).default('ativo'),
+  ordem: z.enum(['sigla', 'descricao', 'situacao']).default('sigla'),
+  direcao: z.enum(['asc', 'desc']).default('asc'),
+});
+
+/** Uma página das unidades, com as contagens das abas e quantos produtos usam cada uma (na venda ou na compra) */
+export async function paginarUnidades(trx: Trx, f: z.infer<typeof zFiltroUnidades>) {
+  const base = f.busca ? trx.selectFrom('estoqueUnidades').where((eb) => eb.or([eb('sigla', 'ilike', escapar(f.busca!)), eb('descricao', 'ilike', escapar(f.busca!))])) : trx.selectFrom('estoqueUnidades');
+  const c = await base
+    .select((eb) => [eb.fn.countAll<string>().as('todos'), sql<string>`count(*) filter (where ativo)`.as('ativo'), sql<string>`count(*) filter (where not ativo)`.as('inativo')])
+    .select(sql<boolean>`exists (select 1 from estoque_unidades)`.as('existe'))
+    .executeTakeFirstOrThrow();
+  const contagens = { todos: Number(c.todos), ativo: Number(c.ativo), inativo: Number(c.inativo) };
+  const consulta = f.aba === 'todos' ? base : base.where('ativo', '=', f.aba === 'ativo');
+  const coluna = { sigla: sql`lower(sigla)`, descricao: sql`lower(descricao)`, situacao: sql`not ativo` }[f.ordem];
+  const itens = await consulta
+    .select(['id', 'sigla', 'descricao', 'ativo'])
+    .select(
+      sql<string>`(select count(*) from estoque_produtos p
+        where p.unidade = estoque_unidades.descricao || ' (' || estoque_unidades.sigla || ')'
+           or p.conversoes @> jsonb_build_array(jsonb_build_object('unidadeCompra', estoque_unidades.descricao || ' (' || estoque_unidades.sigla || ')')))`.as('produtos'),
+    )
+    .orderBy(f.direcao === 'asc' ? sql`${coluna} asc` : sql`${coluna} desc`)
+    .orderBy(sql`lower(sigla)`)
+    .limit(f.limite)
+    .offset((f.pagina - 1) * f.limite)
+    .execute();
+  return { itens: itens.map((i) => ({ ...i, produtos: Number(i.produtos ?? 0) })), total: contagens[f.aba], pagina: f.pagina, limite: f.limite, contagens, existe: c.existe };
+}
+
 /** Produtos que usam o rótulo na venda ou numa conversão de compra */
 async function produtosComUnidade(trx: Trx, rotulo: string) {
   const { n } = await trx

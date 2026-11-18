@@ -2028,6 +2028,24 @@ try {
     assert.equal((await pagina('aba=todos')).contagens.todos, antes);
   });
 
+  await passo('ERP: categorias e unidades em lista paginada (busca, ordem, produtos vinculados)', async () => {
+    type Pagina = { itens: { id: string; nome?: string; sigla?: string; descricao?: string; ativo: boolean; produtos: number }[]; total: number; contagens: Record<string, number>; existe: boolean };
+    const cats = (await chamar('GET', '/estoque/categorias/pagina?aba=todos&limite=500', tokA)).corpo as Pagina;
+    assert.ok(cats.existe && cats.itens.length === cats.contagens.todos, 'categorias paginadas');
+    const revenda = cats.itens.find((c) => c.nome === 'Mercadoria para Revenda');
+    assert.ok(revenda && revenda.produtos > 0, 'categoria em uso traz a quantidade de produtos');
+    const un = (await chamar('GET', '/estoque/unidades/pagina?busca=unidade&limite=500', tokA)).corpo as Pagina;
+    // (um passo anterior renomeia a UN para UND: procura pela descrição)
+    const unidade = un.itens.find((u) => u.descricao === 'Unidade');
+    assert.ok(unidade, 'busca pela descrição');
+    assert.ok(unidade!.produtos > 0, 'unidade em uso traz a quantidade de produtos');
+    assert.equal(((await chamar('GET', '/estoque/unidades/pagina?busca=kg', tokA)).corpo as Pagina).itens.every((u) => /kg/i.test(`${u.sigla} ${u.descricao}`)), true, 'busca pela sigla');
+    const desc = (await chamar('GET', '/estoque/unidades/pagina?ordem=descricao&direcao=desc&limite=3', tokA)).corpo as Pagina;
+    assert.equal(desc.itens.length, 3);
+    assert.ok(desc.itens[0].descricao!.toLowerCase() >= desc.itens[2].descricao!.toLowerCase(), 'ordem pela descrição');
+    assert.equal(((await chamar('GET', '/estoque/categorias/pagina?busca=revenda', tokB)).corpo as Pagina).total, 0, 'outra empresa não vê');
+  });
+
   await passo('ERP: favoritos do usuário (menus e relatórios, por usuário, importação do navegador)', async () => {
     type F = { tipo: string; chave: string; rotulo: string };
     const lista = async (tok = tokA) => (await chamar('GET', '/favoritos', tok)).corpo as F[];

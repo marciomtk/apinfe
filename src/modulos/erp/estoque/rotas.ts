@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { noTenant, validar, zUuid } from '../../../core/http.js';
-import { criarConversao, excluirNome, excluirUnidade, listarConversoes, listarNomes, listarUnidades, salvarNome, salvarUnidade, zCategoria, zConversaoEmpresa, zUnidade } from './cadastros.js';
+import { criarConversao, excluirNome, excluirUnidade, listarConversoes, listarNomes, listarUnidades, paginarNomes, salvarNome, salvarUnidade, zCategoria, zConversaoEmpresa, zFiltroNomes, zUnidade } from './cadastros.js';
 import { excluirVariacao, listarVariacoes, salvarVariacao, zVariacao } from './variacoes.js';
 import { excluirModelo, listarModelos, salvarModelo, zModeloEtiqueta } from './etiquetas.js';
 import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zImportar, zMovimentacao } from './movimentacoes.js';
@@ -19,6 +19,11 @@ for (const [caminho, tabela] of [
 ] as const) {
   estoqueRotas.get(`/${caminho}`, async (req, res) => {
     res.json(await noTenant(req, (trx) => listarNomes(trx, tabela)));
+  });
+  // GET /api/estoque/marcas/pagina?busca=&aba=ativo|inativo|todos&pagina=1&limite=10&ordem=nome|situacao&direcao=asc
+  estoqueRotas.get(`/${caminho}/pagina`, async (req, res) => {
+    const f = validar(zFiltroNomes, req.query);
+    res.json(await noTenant(req, (trx) => paginarNomes(trx, tabela, f)));
   });
   estoqueRotas.post(`/${caminho}`, async (req, res) => {
     const d = validar(zCategoria, req.body);

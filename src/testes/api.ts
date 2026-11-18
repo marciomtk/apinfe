@@ -2006,6 +2006,28 @@ try {
     assert.equal((await pagina()).total, 1);
   });
 
+  await passo('ERP: marcas em lista paginada (abas, busca, ordenação, produtos vinculados, isolamento)', async () => {
+    type M = { id: string; nome: string; ativo: boolean; produtos: number };
+    type Pagina = { itens: M[]; total: number; contagens: Record<string, number>; existe: boolean };
+    const pagina = async (q = '', tok = tokA) => (await chamar('GET', `/estoque/marcas/pagina?${q}`, tok)).corpo as Pagina;
+    const antes = (await pagina('aba=todos')).contagens.todos;
+    const nomes = ['Zeta', 'Alfa', 'Beta', 'Ômega'];
+    const criadas = [];
+    for (const nome of nomes) criadas.push((await chamar('POST', '/estoque/marcas', tokA, { nome })).corpo as M);
+    await chamar('PUT', `/estoque/marcas/${criadas[0].id}`, tokA, { nome: 'Zeta', ativo: false });
+    const p1 = await pagina('limite=2');
+    assert.equal(p1.itens.length, 2, 'paginado');
+    assert.equal(p1.contagens.todos, antes + 4);
+    assert.equal(p1.contagens.inativo >= 1, true);
+    assert.ok(p1.itens.every((m) => m.ativo && typeof m.produtos === 'number'), 'aba ativo por padrão, com produtos vinculados');
+    assert.deepEqual((await pagina('aba=inativo&busca=zet')).itens.map((m) => m.nome), ['Zeta'], 'busca na aba');
+    const desc = await pagina('aba=todos&busca=a&ordem=nome&direcao=desc&limite=500');
+    assert.equal(desc.itens[0].nome.toLowerCase() >= desc.itens[desc.itens.length - 1].nome.toLowerCase(), true, 'ordem decrescente');
+    assert.equal((await pagina('busca=alfa', tokB)).total, 0, 'outra empresa não vê');
+    for (const m of criadas) await chamar('DELETE', `/estoque/marcas/${m.id}`, tokA);
+    assert.equal((await pagina('aba=todos')).contagens.todos, antes);
+  });
+
   await passo('ERP: favoritos do usuário (menus e relatórios, por usuário, importação do navegador)', async () => {
     type F = { tipo: string; chave: string; rotulo: string };
     const lista = async (tok = tokA) => (await chamar('GET', '/favoritos', tok)).corpo as F[];

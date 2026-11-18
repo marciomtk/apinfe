@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { sql } from 'kysely';
 import type { Trx } from '../../../db/contexto.js';
 import { conflito, naoEncontrado } from '../../../core/erros.js';
-import { zObrigatorio } from '../../../core/http.js';
+import { zObrigatorio, zPaginacao } from '../../../core/http.js';
 
 /*
  * Cadastros simples do estoque: categorias de produto, marcas e unidades de medida. Em uso por algum produto,
@@ -33,6 +33,44 @@ const NOMES: Record<TabelaNome, { campo: 'categoriaId' | 'marcaId'; unico: strin
 
 export function listarNomes(trx: Trx, tabela: TabelaNome) {
   return trx.selectFrom(tabela).select(['id', 'nome', 'ativo']).orderBy(sql`lower(nome)`).execute();
+}
+
+/** Filtro da lista paginada (tela de marcas/categorias) */
+export const zFiltroNomes = zPaginacao.extend({
+  busca: z.string().trim().max(100).optional(),
+  aba: z.enum(['ativo', 'inativo', 'todos']).default('ativo'),
+  ordem: z.enum(['nome', 'situacao']).default('nome'),
+  direcao: z.enum(['asc', 'desc']).default('asc'),
+});
+
+const escapar = (s: string) => `%${s.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+
+/** Uma página da lista, com as contagens das abas e quantos produtos usam cada registro (a exclusão já avisa) */
+export async function paginarNomes(trx: Trx, tabela: TabelaNome, f: z.infer<typeof zFiltroNomes>) {
+  const { campo } = NOMES[tabela];
+  const base = f.busca ? trx.selectFrom(tabela).where('nome', 'ilike', escapar(f.busca)) : trx.selectFrom(tabela);
+  const c = await base
+    .select((eb) => [eb.fn.countAll<string>().as('todos'), sql<string>`count(*) filter (where ativo)`.as('ativo'), sql<string>`count(*) filter (where not ativo)`.as('inativo')])
+    .select(sql<boolean>`exists (select 1 from ${sql.table(tabela === 'estoqueMarcas' ? 'estoque_marcas' : 'estoque_categorias')})`.as('existe'))
+    .executeTakeFirstOrThrow();
+  const contagens = { todos: Number(c.todos), ativo: Number(c.ativo), inativo: Number(c.inativo) };
+  const consulta = f.aba === 'todos' ? base : base.where('ativo', '=', f.aba === 'ativo');
+  const coluna = f.ordem === 'situacao' ? sql`not ativo` : sql`lower(nome)`;
+  const itens = await consulta
+    .select(['id', 'nome', 'ativo'])
+    .select((eb) =>
+      eb
+        .selectFrom('estoqueProdutos as p')
+        .select((e2) => e2.fn.countAll<string>().as('n'))
+        .whereRef(`p.${campo}`, '=', `${tabela}.id`)
+        .as('produtos'),
+    )
+    .orderBy(f.direcao === 'asc' ? sql`${coluna} asc` : sql`${coluna} desc`)
+    .orderBy(sql`lower(nome)`)
+    .limit(f.limite)
+    .offset((f.pagina - 1) * f.limite)
+    .execute();
+  return { itens: itens.map((i) => ({ ...i, produtos: Number(i.produtos ?? 0) })), total: contagens[f.aba], pagina: f.pagina, limite: f.limite, contagens, existe: c.existe };
 }
 
 export async function salvarNome(trx: Trx, tabela: TabelaNome, id: string | null, d: z.infer<typeof zCategoria>) {

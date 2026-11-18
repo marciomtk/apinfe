@@ -2006,6 +2006,31 @@ try {
     assert.equal((await pagina()).total, 1);
   });
 
+  await passo('ERP: favoritos do usuário (menus e relatórios, por usuário, importação do navegador)', async () => {
+    type F = { tipo: string; chave: string; rotulo: string };
+    const lista = async (tok = tokA) => (await chamar('GET', '/favoritos', tok)).corpo as F[];
+    assert.deepEqual(await lista(), [], 'sem favoritos');
+    assert.equal((await chamar('POST', '/favoritos', tokA, { tipo: 'outro', chave: 'x' })).status, 400, 'tipo inválido');
+    assert.equal((await chamar('POST', '/favoritos', tokA, { tipo: 'menu', chave: '/financeiro/contas-a-pagar', rotulo: 'Contas a pagar' })).status, 201);
+    await chamar('POST', '/favoritos', tokA, { tipo: 'relatorio', chave: 'Fluxo de caixa diário' });
+    await chamar('POST', '/favoritos', tokA, { tipo: 'menu', chave: '/financeiro/contas-a-pagar', rotulo: 'Contas a pagar' });
+    assert.deepEqual((await lista()).map((f) => f.chave), ['/financeiro/contas-a-pagar', 'Fluxo de caixa diário'], 'sem repetir, na ordem');
+    // Outro usuário da mesma empresa e outra empresa não veem
+    const perfil = (await chamar('POST', '/usuarios/perfis', tokA, { nome: 'Favoritos', permissoes: ['vendas.vendas'] })).corpo;
+    const fav = await chamar('POST', '/usuarios', tokA, { nome: 'Fav', usuario: 'fav.a', email: 'fav@a.com', perfilAcessoId: perfil.id });
+    assert.equal(fav.status, 201);
+    const tokFav = (await chamar('POST', '/auth/login', undefined, { usuario: 'fav.a', senha: senhaDoUltimoEmail() })).corpo.token;
+    assert.deepEqual(await lista(tokFav), [], 'por usuário');
+    assert.deepEqual(await lista(tokB), [], 'por empresa');
+    // Libera a vaga do plano para os próximos passos (excluir o usuário apaga os favoritos dele)
+    assert.equal((await chamar('DELETE', `/usuarios/${fav.corpo.usuario.id}`, tokA)).status < 300, true, 'exclui o usuário de teste');
+    // Importação do navegador: ignora o que já existe
+    const imp = await chamar('POST', '/favoritos/importar', tokA, { favoritos: [{ tipo: 'menu', chave: '/financeiro/contas-a-pagar', rotulo: 'Contas a pagar' }, { tipo: 'menu', chave: '/servicos', rotulo: 'Serviços' }] });
+    assert.equal(imp.corpo.importados, 1);
+    const del = await chamar('DELETE', '/favoritos', tokA, { tipo: 'relatorio', chave: 'Fluxo de caixa diário' });
+    assert.deepEqual((del.corpo as F[]).map((f) => f.chave), ['/financeiro/contas-a-pagar', '/servicos']);
+  });
+
   await passo('ERP: comissão por usuário nos itens da OS (serviços × produtos, desconto rateado, relatório)', async () => {
     type U = { id: string; nome: string; usuario: string; email: string; perfilAcessoId: string; notificacoes: boolean; ativo: boolean; comissaoProdutos: number; comissaoServicos: number };
     type Item = { id: string; comissao?: { percentual: number; valor: number } };

@@ -829,6 +829,14 @@ export interface ServicosTabela extends ColunasTenant {
   ativo: Generated<boolean>;
 }
 
+/** Favoritos do usuário: menus (chave = rota) e relatórios (chave = nome) */
+export interface FavoritosUsuarioTabela extends ColunasTenant {
+  usuarioId: string;
+  tipo: 'menu' | 'relatorio';
+  chave: string;
+  rotulo: Generated<string>;
+}
+
 /** Agendador de relatórios: envio por e-mail (PDF) com recorrência */
 export interface AgendamentosRelatorioTabela extends ColunasTenant {
   nome: string;
@@ -1038,6 +1046,7 @@ export interface Banco {
   ordensServico: OrdensServicoTabela;
   orcamentosServico: OrcamentosServicoTabela;
   servicos: ServicosTabela;
+  favoritosUsuario: FavoritosUsuarioTabela;
   compras: ComprasTabela;
   agendamentosRelatorio: AgendamentosRelatorioTabela;
   agendamentosRelatorioEnvios: AgendamentosRelatorioEnviosTabela;

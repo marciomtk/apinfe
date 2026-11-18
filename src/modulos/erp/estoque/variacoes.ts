@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { sql } from 'kysely';
 import type { Trx } from '../../../db/contexto.js';
 import { conflito, naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
-import { zObrigatorio, zTexto, zUuid } from '../../../core/http.js';
+import { zObrigatorio, zPaginacao, zTexto, zUuid } from '../../../core/http.js';
 
 /*
  * Variações da empresa (Tamanho, Cor, Tamanho pizza…), cada uma com as opções em ordem (a ordem é a das
@@ -46,6 +46,52 @@ export async function listarVariacoes(trx: Trx) {
     ...v,
     opcoes: opcoes.filter((o) => o.variacaoId === v.id).map(({ id, nome, qtdSabores }) => ({ id, nome, qtdSabores })),
   }));
+}
+
+/** Filtro da lista paginada (tela de variações) */
+export const zFiltroVariacoes = zPaginacao.extend({
+  busca: z.string().trim().max(100).optional(),
+  ordem: z.enum(['descricao', 'produtos']).default('descricao'),
+  direcao: z.enum(['asc', 'desc']).default('asc'),
+});
+
+const escapar = (s: string) => `%${s.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+
+/** Uma página das variações (busca pela descrição ou por uma opção), com as opções e quantos produtos usam cada uma */
+export async function paginarVariacoes(trx: Trx, f: z.infer<typeof zFiltroVariacoes>) {
+  const produtos = sql<string>`(select count(distinct pv.produto_id) from estoque_produto_variacoes pv where pv.variacao_id = estoque_variacoes.id)`;
+  let base = trx.selectFrom('estoqueVariacoes');
+  if (f.busca) {
+    const termo = escapar(f.busca);
+    base = base.where((eb) =>
+      eb.or([eb('descricao', 'ilike', termo), eb.exists(eb.selectFrom('estoqueVariacaoOpcoes as o').select('o.id').whereRef('o.variacaoId', '=', 'estoqueVariacoes.id').where('o.nome', 'ilike', termo))]),
+    );
+  }
+  const { total } = await base.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
+  const { existe } = await trx.selectNoFrom(sql<boolean>`exists (select 1 from estoque_variacoes)`.as('existe')).executeTakeFirstOrThrow();
+  const coluna = f.ordem === 'produtos' ? produtos : sql`lower(descricao)`;
+  const variacoes = await base
+    .select(['id', 'descricao', 'rateiaSabores', 'prefixo'])
+    .select(produtos.as('produtos'))
+    .orderBy(f.direcao === 'asc' ? sql`${coluna} asc` : sql`${coluna} desc`)
+    .orderBy(sql`lower(descricao)`)
+    .limit(f.limite)
+    .offset((f.pagina - 1) * f.limite)
+    .execute();
+  const opcoes = variacoes.length
+    ? await trx.selectFrom('estoqueVariacaoOpcoes').select(['id', 'variacaoId', 'nome', 'qtdSabores']).where('variacaoId', 'in', variacoes.map((v) => v.id)).orderBy('ordem').execute()
+    : [];
+  return {
+    itens: variacoes.map((v) => ({
+      ...v,
+      produtos: Number(v.produtos ?? 0),
+      opcoes: opcoes.filter((o) => o.variacaoId === v.id).map(({ id, nome, qtdSabores }) => ({ id, nome, qtdSabores })),
+    })),
+    total: Number(total),
+    pagina: f.pagina,
+    limite: f.limite,
+    existe,
+  };
 }
 
 async function obter(trx: Trx, id: string) {

@@ -979,6 +979,8 @@ try {
     assert.equal(semO38.status, 409);
     assert.match(semO38.corpo.erro, /A opção "38" está em uso em 1 produto/);
     assert.equal((await chamar('DELETE', `/estoque/variacoes/${cor.id}`, tokA)).status, 409);
+    // Lista paginada da tela: a variação em uso traz quantos produtos a usam
+    assert.ok(((await chamar('GET', '/estoque/variacoes/pagina?busca=cor', tokA)).corpo.itens as { id: string; produtos: number }[]).find((v) => v.id === cor.id)!.produtos > 0, 'variação em uso traz a quantidade de produtos');
     // Opção sem uso sai; reordenar e renomear (trocando nomes) funciona
     const reord = await chamar('PUT', `/estoque/variacoes/${tam.id}`, tokA, {
       descricao: 'Tamanho',
@@ -2044,6 +2046,21 @@ try {
     assert.equal(desc.itens.length, 3);
     assert.ok(desc.itens[0].descricao!.toLowerCase() >= desc.itens[2].descricao!.toLowerCase(), 'ordem pela descrição');
     assert.equal(((await chamar('GET', '/estoque/categorias/pagina?busca=revenda', tokB)).corpo as Pagina).total, 0, 'outra empresa não vê');
+  });
+
+  await passo('ERP: variações em lista paginada (busca pela opção, ordem, produtos vinculados)', async () => {
+    type V = { id: string; descricao: string; opcoes: { nome: string }[]; produtos: number };
+    type Pagina = { itens: V[]; total: number; existe: boolean };
+    const pagina = async (q = '', tok = tokA) => (await chamar('GET', `/estoque/variacoes/pagina?${q}`, tok)).corpo as Pagina;
+    const todas = await pagina('limite=500');
+    assert.ok(todas.existe && todas.total >= 2 && todas.itens.length === todas.total);
+    assert.equal((await pagina('limite=1')).itens.length, 1, 'paginado');
+    // (a Cor é excluída num passo anterior: procura pela opção "Média" do Tamanho pizza)
+    const media = await pagina('busca=dia');
+    assert.deepEqual(media.itens.map((v) => v.descricao), ['Tamanho pizza'], 'busca pela opção');
+    const porUso = await pagina('ordem=produtos&direcao=desc&limite=500');
+    assert.ok(porUso.itens[0].produtos >= porUso.itens[porUso.itens.length - 1].produtos, 'ordem por produtos');
+    assert.equal((await pagina('', tokB)).itens.some((v) => todas.itens.some((x) => x.id === v.id)), false, 'outra empresa não vê');
   });
 
   await passo('ERP: favoritos do usuário (menus e relatórios, por usuário, importação do navegador)', async () => {

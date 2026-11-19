@@ -14,13 +14,16 @@ export const configuracaoPdvRotas = Router();
 
 const zConfiguracao = z.object({
   permitirAlterarValor: z.boolean().default(false),
+  /** Venda com total acima de exigirCpfAcima só finaliza com o CPF/CNPJ do cliente */
+  exigirCpf: z.boolean().default(false),
+  exigirCpfAcima: z.coerce.number().min(0).max(99_999_999).default(500).transform((v) => Math.round(v * 100) / 100),
   vendedorPadraoId: zUuid.nullable().default(null),
   /** Obrigatório: venda de balcão sai para ele (pré-cadastrado: CONSUMIDOR NÃO INFORMADO) */
   clientePadraoId: zUuid,
 });
 
 async function ler(trx: Trx) {
-  const c = await trx.selectFrom('configuracaoPdv').select(['permitirAlterarValor', 'vendedorPadraoId', 'clientePadraoId']).executeTakeFirst();
+  const c = await trx.selectFrom('configuracaoPdv').select(['permitirAlterarValor', 'exigirCpf', 'exigirCpfAcima', 'vendedorPadraoId', 'clientePadraoId']).executeTakeFirst();
   const vendedor = c?.vendedorPadraoId
     ? await trx.selectFrom('usuarios').select(['id', 'nome']).where('id', '=', c.vendedorPadraoId).where('ativo', '=', true).executeTakeFirst()
     : undefined;
@@ -29,6 +32,8 @@ async function ler(trx: Trx) {
     : undefined;
   return {
     permitirAlterarValor: c?.permitirAlterarValor ?? false,
+    exigirCpf: c?.exigirCpf ?? false,
+    exigirCpfAcima: c ? Number(c.exigirCpfAcima) : 500,
     vendedorPadrao: vendedor ?? null,
     clientePadrao: cliente ?? null,
   };

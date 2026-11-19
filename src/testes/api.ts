@@ -2088,11 +2088,12 @@ try {
   });
 
   await passo('ERP: configurações da frente de caixa (valor unitário, vendedor e cliente padrão obrigatório, por empresa)', async () => {
-    type C = { permitirAlterarValor: boolean; vendedorPadrao: { id: string; nome: string } | null; clientePadrao: { id: string; nome: string; documento: string } | null };
+    type C = { permitirAlterarValor: boolean; exigirCpf: boolean; exigirCpfAcima: number; vendedorPadrao: { id: string; nome: string } | null; clientePadrao: { id: string; nome: string; documento: string } | null };
     const ler = async (tok = tokA) => (await chamar('GET', '/configuracao-pdv', tok)).corpo as C;
     // Empresa nova: CONSUMIDOR NÃO INFORMADO pré-cadastrado e já como cliente padrão
     const inicial = await ler();
     assert.equal(inicial.permitirAlterarValor, false);
+    assert.deepEqual([inicial.exigirCpf, inicial.exigirCpfAcima], [false, 500], 'exigir CPF desligado, acima de R$ 500,00');
     assert.equal(inicial.vendedorPadrao, null);
     assert.equal(inicial.clientePadrao?.nome, 'CONSUMIDOR NÃO INFORMADO');
     const consumidorA = inicial.clientePadrao!.id;
@@ -2104,6 +2105,10 @@ try {
     const r = await chamar('PUT', '/configuracao-pdv', tokA, { permitirAlterarValor: true, vendedorPadraoId: vendedor.id, clientePadraoId: pessoaA });
     assert.equal(r.status, 200, JSON.stringify(r.corpo));
     assert.equal(r.corpo.permitirAlterarValor, true);
+    const cpf = (await chamar('PUT', '/configuracao-pdv', tokA, { exigirCpf: true, exigirCpfAcima: 1000.555, clientePadraoId: pessoaA })).corpo;
+    assert.deepEqual([cpf.exigirCpf, cpf.exigirCpfAcima], [true, 1000.56]);
+    assert.equal((await chamar('PUT', '/configuracao-pdv', tokA, { exigirCpf: true, exigirCpfAcima: -1, clientePadraoId: pessoaA })).status, 400, 'valor negativo');
+    await chamar('PUT', '/configuracao-pdv', tokA, { permitirAlterarValor: true, vendedorPadraoId: vendedor.id, clientePadraoId: pessoaA });
     assert.deepEqual(r.corpo.vendedorPadrao, vendedor);
     assert.equal(r.corpo.clientePadrao.nome, 'Cliente A1');
     // Cadastro de outra empresa não vale (RLS: não encontra)

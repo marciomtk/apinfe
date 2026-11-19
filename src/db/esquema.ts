@@ -839,6 +839,9 @@ export interface ConfiguracaoNotasTabela extends ColunasTenant {
 /** Configurações da frente de caixa (PDV): uma linha por empresa */
 export interface ConfiguracaoPdvTabela extends ColunasTenant {
   permitirAlterarValor: Generated<boolean>;
+  /** Venda acima de exigirCpfAcima só finaliza com CPF/CNPJ do cliente */
+  exigirCpf: Generated<boolean>;
+  exigirCpfAcima: ColumnType<string, number | string | undefined, number | string>;
   vendedorPadraoId: ColumnType<string | null, string | null | undefined, string | null>;
   clientePadraoId: ColumnType<string | null, string | null | undefined, string | null>;
 }

@@ -2086,6 +2086,24 @@ try {
     assert.equal(impB.nfe, null);
   });
 
+  await passo('ERP: configurações da frente de caixa (valor unitário, vendedor e cliente padrão, por empresa)', async () => {
+    const ler = async (tok = tokA) => (await chamar('GET', '/configuracao-pdv', tok)).corpo;
+    assert.deepEqual(await ler(), { permitirAlterarValor: false, vendedorPadrao: null, clientePadrao: null }, 'padrão sem linha');
+    const vendedor = ((await chamar('GET', '/ordens-servico/responsaveis', tokA)).corpo as { id: string; nome: string }[])[0];
+    const r = await chamar('PUT', '/configuracao-pdv', tokA, { permitirAlterarValor: true, vendedorPadraoId: vendedor.id, clientePadraoId: pessoaA });
+    assert.equal(r.status, 200, JSON.stringify(r.corpo));
+    assert.equal(r.corpo.permitirAlterarValor, true);
+    assert.deepEqual(r.corpo.vendedorPadrao, vendedor);
+    assert.equal(r.corpo.clientePadrao.id, pessoaA);
+    assert.equal(r.corpo.clientePadrao.nome, 'Cliente A1');
+    // Cadastro de outra empresa não vale (RLS: não encontra)
+    const vendB = ((await chamar('GET', '/ordens-servico/responsaveis', tokB)).corpo as { id: string }[])[0];
+    assert.equal((await chamar('PUT', '/configuracao-pdv', tokA, { vendedorPadraoId: vendB.id })).status, 400, 'vendedor de outra empresa');
+    assert.deepEqual(await ler(tokB), { permitirAlterarValor: false, vendedorPadrao: null, clientePadrao: null }, 'por empresa');
+    // Limpar os padrões
+    assert.deepEqual((await chamar('PUT', '/configuracao-pdv', tokA, { permitirAlterarValor: false })).corpo, { permitirAlterarValor: false, vendedorPadrao: null, clientePadrao: null });
+  });
+
   await passo('ERP: favoritos do usuário (menus e relatórios, por usuário, importação do navegador)', async () => {
     type F = { tipo: string; chave: string; rotulo: string };
     const lista = async (tok = tokA) => (await chamar('GET', '/favoritos', tok)).corpo as F[];

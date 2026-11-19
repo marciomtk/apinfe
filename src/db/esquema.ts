@@ -836,6 +836,13 @@ export interface ConfiguracaoNotasTabela extends ColunasTenant {
   nfceCscCifrado: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
+/** Configurações da frente de caixa (PDV): uma linha por empresa */
+export interface ConfiguracaoPdvTabela extends ColunasTenant {
+  permitirAlterarValor: Generated<boolean>;
+  vendedorPadraoId: ColumnType<string | null, string | null | undefined, string | null>;
+  clientePadraoId: ColumnType<string | null, string | null | undefined, string | null>;
+}
+
 /** Favoritos do usuário: menus (chave = rota) e relatórios (chave = nome) */
 export interface FavoritosUsuarioTabela extends ColunasTenant {
   usuarioId: string;
@@ -1055,6 +1062,7 @@ export interface Banco {
   servicos: ServicosTabela;
   favoritosUsuario: FavoritosUsuarioTabela;
   configuracaoNotas: ConfiguracaoNotasTabela;
+  configuracaoPdv: ConfiguracaoPdvTabela;
   compras: ComprasTabela;
   agendamentosRelatorio: AgendamentosRelatorioTabela;
   agendamentosRelatorioEnvios: AgendamentosRelatorioEnviosTabela;

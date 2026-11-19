@@ -26,6 +26,7 @@ import {
   zMovimentoGaveta,
   zVenda,
 } from './caixa.js';
+import { enviarComprovante, zComprovanteEmail } from './comprovante.js';
 
 /** /api/caixa — frente de caixa: caixas, abertura/fechamento, suprimento, sangria, vendas e faturamento */
 export const caixaRotas = Router();
@@ -97,6 +98,13 @@ caixaRotas.post('/sessoes/:id/vendas', async (req, res) => {
   const id = sessaoDaUrl(req);
   const d = validar(zVenda, req.body);
   res.status(201).json(await noTenant(req, (trx) => registrarVenda(trx, id, d, usuario(req))));
+});
+
+// POST /api/caixa/vendas/email { para, venda } — comprovante da venda do PDV por e-mail (tela "Venda concluída")
+caixaRotas.post('/vendas/email', async (req, res) => {
+  usuario(req);
+  const d = validar(zComprovanteEmail, req.body);
+  res.json(await noTenant(req, (trx) => enviarComprovante(trx, d)));
 });
 
 // POST /api/caixa/sessoes/:id/receber { lancamentoId?, cabecalho, pagamentos, origem, origemId } → { lancamentoId }

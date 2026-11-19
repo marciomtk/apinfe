@@ -1796,6 +1796,26 @@ try {
     assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas`, tokOp, { descricao: 'Venda 2', formaPagamentoId: formaB, valor: 10, origemId: 'x' })).status, 400, 'forma de outra empresa');
     assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas`, tokOp, { descricao: 'Venda 3', valor: 10, origemId: 'x' })).status, 400, 'sem forma nem grupo');
 
+    // Comprovante da venda por e-mail: valida o endereço e monta o resumo com a empresa
+    const comprovante = {
+      numero: 1,
+      data: '19/11/2026 14:57',
+      cliente: 'CONSUMIDOR <NÃO> INFORMADO',
+      itens: [{ nome: 'COCA LATA', quantidade: 2, valor: 6.5 }],
+      subtotal: 13,
+      desconto: 3,
+      total: 10,
+      pagamentos: [{ nome: 'Dinheiro', valor: 20 }],
+      troco: 10,
+    };
+    assert.equal((await chamar('POST', '/caixa/vendas/email', tokOp, { para: 'nao-e-email', venda: comprovante })).status, 400);
+    const envio = await chamar('POST', '/caixa/vendas/email', tokOp, { para: 'Cliente@Teste.com', venda: comprovante });
+    assert.equal(envio.status, 200, JSON.stringify(envio.corpo));
+    const emailVenda = emailsEmConsole.at(-1)!;
+    assert.equal(emailVenda.para, 'cliente@teste.com');
+    assert.match(emailVenda.assunto, /Comprovante da venda nº 1/);
+    assert.ok(emailVenda.html.includes('COCA LATA') && emailVenda.html.includes('Troco') && emailVenda.html.includes('&lt;NÃO&gt;'), 'itens, troco e texto escapado');
+
     // Fecha com R$ 65 contados; caixa fechado não recebe; reabre com o valor do fechamento sem ajuste
     const fechada = await chamar('POST', `/caixa/sessoes/${sessaoId}/fechar`, tokOp, { conferido: 65 });
     assert.equal(fechada.status, 200, JSON.stringify(fechada.corpo));

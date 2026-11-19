@@ -180,3 +180,65 @@ export function modeloRelatoriosAgendados({ titulo, mensagem, relatorios, empres
   `;
   return layoutBase({ previa: `${relatorios.length} relatório(s) em anexo`, conteudo });
 }
+
+const brl = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const qtd = (n: number) => n.toLocaleString('pt-BR', { maximumFractionDigits: 3 });
+
+/** Comprovante da venda do PDV (não fiscal): itens, totais, formas de pagamento e troco */
+export function modeloComprovanteVenda(v: {
+  empresa: string;
+  numero: number;
+  data: string;
+  cliente: string;
+  documento: string;
+  vendedor: string;
+  itens: { nome: string; quantidade: number; valor: number }[];
+  subtotal: number;
+  desconto: number;
+  acrescimo: number;
+  total: number;
+  pagamentos: { nome: string; valor: number; parcelas: number }[];
+  troco: number;
+  observacao: string;
+}) {
+  const td = 'font-family:Arial, Helvetica, sans-serif; font-size:14px; color:#4a5160; padding:6px 0;';
+  const linha = (rotulo: string, valor: string, forte = false) =>
+    `<tr><td style="${td}${forte ? ' font-weight:700; color:#1a1d22; font-size:16px;' : ''}">${escapar(rotulo)}</td><td style="${td} text-align:right;${forte ? ' font-weight:700; color:#1a1d22; font-size:16px;' : ''}">${escapar(valor)}</td></tr>`;
+  const itens = v.itens
+    .map(
+      (i) => `<tr>
+        <td style="${td} border-bottom:1px solid #eef0f3;"><span style="color:#1a1d22;">${escapar(i.nome)}</span><br /><span style="font-size:12px; color:#8a919e;">${qtd(i.quantidade)} × R$ ${brl(i.valor)}</span></td>
+        <td style="${td} border-bottom:1px solid #eef0f3; text-align:right; white-space:nowrap;">R$ ${brl(i.quantidade * i.valor)}</td>
+      </tr>`,
+    )
+    .join('');
+  const ajustes = [
+    ...(v.desconto || v.acrescimo ? [linha('Subtotal', `R$ ${brl(v.subtotal)}`)] : []),
+    ...(v.acrescimo ? [linha('Acréscimo', `+ R$ ${brl(v.acrescimo)}`)] : []),
+    ...(v.desconto ? [linha('Desconto', `- R$ ${brl(v.desconto)}`)] : []),
+  ].join('');
+  const pagamentos = v.pagamentos.map((p) => linha(`${p.nome}${p.parcelas > 1 ? ` (${p.parcelas}x)` : ''}`, `R$ ${brl(p.valor)}`)).join('') + (v.troco ? linha('Troco', `R$ ${brl(v.troco)}`) : '');
+  const dados = [
+    v.cliente ? `Cliente: <strong style="color:#1a1d22;">${escapar(v.cliente)}</strong>` : '',
+    v.documento ? `CPF/CNPJ: ${escapar(v.documento)}` : '',
+    v.vendedor ? `Vendedor: ${escapar(v.vendedor)}` : '',
+  ]
+    .filter(Boolean)
+    .join('<br />');
+  const conteudo = `
+    <h1 style="margin:0 0 4px 0; font-family:Arial, Helvetica, sans-serif; font-size:22px; font-weight:700; color:#1a1d22;">Obrigado pela compra!</h1>
+    <p style="margin:0 0 20px 0; font-family:Arial, Helvetica, sans-serif; font-size:14px; color:#8a919e;">
+      ${v.empresa ? `${escapar(v.empresa)} &middot; ` : ''}Venda nº ${v.numero} &middot; ${escapar(v.data)}
+    </p>
+    ${dados ? `<p style="margin:0 0 18px 0; font-family:Arial, Helvetica, sans-serif; font-size:14px; line-height:21px; color:#4a5160;">${dados}</p>` : ''}
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${itens}</table>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:10px;">
+      ${ajustes}
+      ${linha('Total', `R$ ${brl(v.total)}`, true)}
+    </table>
+    ${pagamentos ? `<p style="margin:18px 0 4px 0; font-family:Arial, Helvetica, sans-serif; font-size:12px; font-weight:700; letter-spacing:0.06em; color:#8a919e;">PAGAMENTO</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${pagamentos}</table>` : ''}
+    ${v.observacao ? `<p style="margin:18px 0 0 0; padding:12px 14px; background-color:#f7f8fa; border-radius:10px; font-family:Arial, Helvetica, sans-serif; font-size:13px; line-height:20px; color:#4a5160;">${escapar(v.observacao).replace(/\n/g, '<br />')}</p>` : ''}
+    <p style="margin:22px 0 0 0; font-family:Arial, Helvetica, sans-serif; font-size:12px; color:#8a919e;">Este comprovante não é documento fiscal.</p>
+  `;
+  return layoutBase({ previa: `Venda nº ${v.numero} — total R$ ${brl(v.total)}`, conteudo });
+}

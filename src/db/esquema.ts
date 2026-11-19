@@ -611,6 +611,7 @@ export interface FormasPagamentoTabela extends ColunasTenant {
   ocultarVenda: Generated<boolean>;
   permitePos: Generated<boolean>;
   ocultarCardapio: Generated<boolean>;
+  autoNfce: Generated<boolean>;
 }
 
 /** Estados (tabela pública fixa; código IBGE de 2 dígitos) */

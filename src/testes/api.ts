@@ -1363,11 +1363,17 @@ try {
     const dinheiro = fs1.find((f) => f.nome === 'Dinheiro')!;
     assert.equal((dinheiro as Forma & { geraQuitado: boolean }).geraQuitado, true, 'empresa nova: Dinheiro já gera quitado');
     assert.ok(fs1.every((f) => (f as Forma & { geraQuitado: boolean }).geraQuitado), 'empresa nova: todas as formas já geram quitado');
+    assert.ok(fs1.every((f) => (f as Forma & { autoNfce: boolean }).autoNfce), 'empresa nova: Auto NFC-e ligado em todas as formas');
     // Nas telas de venda só as 4 básicas (as demais formas padrão nascem ocultas)
     assert.deepEqual(
       fs1.filter((f) => !(f as Forma & { ocultarVenda: boolean }).ocultarVenda).map((f) => f.nome),
       ['Dinheiro', 'Pix', 'Cartão de Crédito', 'Cartão de Débito'],
       'empresa nova: só Dinheiro, Pix e cartões nas vendas',
+    );
+    assert.deepEqual(
+      fs1.filter((f) => !(f as Forma & { ocultarCardapio: boolean }).ocultarCardapio).map((f) => f.nome),
+      ['Dinheiro', 'Pix', 'Cartão de Crédito', 'Cartão de Débito'],
+      'empresa nova: só Dinheiro, Pix e cartões no cardápio digital',
     );
     assert.equal((dinheiro as Forma & { maxParcelas: number }).maxParcelas, 1, 'Dinheiro só à vista');
     assert.equal(dinheiro.meioNfe, '01');
@@ -1414,7 +1420,7 @@ try {
     assert.equal(maquininha.status, 201, JSON.stringify(maquininha.corpo));
     assert.equal(maquininha.corpo.contaEfetivaNome, 'Stone');
     // Regras da forma: gravam; quem não manda (ativar/inativar) mantém; ?pos=1 lista só as da maquininha
-    const regras = { prazoDias: 30, maxParcelas: 10, taxaAdministrativa: 3.49, geraQuitado: true, ocultarVenda: false, permitePos: true, ocultarCardapio: true };
+    const regras = { prazoDias: 30, maxParcelas: 10, taxaAdministrativa: 3.49, geraQuitado: true, ocultarVenda: false, permitePos: true, ocultarCardapio: true, autoNfce: false };
     const comRegras = await chamar('PUT', `/formas-pagamento/${maquininha.corpo.id}`, tokA, { nome: 'Cartão na maquininha', meioNfe: '03', contaFinanceiraId: stone.corpo.id, ...regras });
     assert.equal(comRegras.status, 200, JSON.stringify(comRegras.corpo));
     assert.deepEqual(

@@ -51,12 +51,13 @@ export const zForma = z.object({
   ocultarVenda: z.boolean().optional(),
   permitePos: z.boolean().optional(),
   ocultarCardapio: z.boolean().optional(),
+  autoNfce: z.boolean().optional(),
 });
 
 /** Só as regras informadas (as ausentes ficam como estão / com o padrão do banco) */
 const regras = (d: FormaEntrada) =>
   Object.fromEntries(
-    (['prazoDias', 'maxParcelas', 'taxaAdministrativa', 'geraQuitado', 'ocultarVenda', 'permitePos', 'ocultarCardapio'] as const)
+    (['prazoDias', 'maxParcelas', 'taxaAdministrativa', 'geraQuitado', 'ocultarVenda', 'permitePos', 'ocultarCardapio', 'autoNfce'] as const)
       .filter((k) => d[k] !== undefined)
       .map((k) => [k, k === 'taxaAdministrativa' ? String(d[k]) : d[k]]),
   );
@@ -84,6 +85,7 @@ export async function listarFormas(trx: Trx, filtro: { pos?: boolean } = {}) {
       'f.ocultarVenda',
       'f.permitePos',
       'f.ocultarCardapio',
+      'f.autoNfce',
       'c.nome as contaNome',
     ])
     .$if(!!filtro.pos, (q) => q.where('f.permitePos', '=', true).where('f.ativo', '=', true))
@@ -111,6 +113,7 @@ export async function listarFormas(trx: Trx, filtro: { pos?: boolean } = {}) {
     ocultarVenda: f.ocultarVenda,
     permitePos: f.permitePos,
     ocultarCardapio: f.ocultarCardapio,
+    autoNfce: f.autoNfce,
   }));
 }
 

@@ -1350,6 +1350,12 @@ try {
     const dinheiro = fs1.find((f) => f.nome === 'Dinheiro')!;
     assert.equal((dinheiro as Forma & { geraQuitado: boolean }).geraQuitado, true, 'empresa nova: Dinheiro já gera quitado');
     assert.ok(fs1.every((f) => (f as Forma & { geraQuitado: boolean }).geraQuitado), 'empresa nova: todas as formas já geram quitado');
+    // Nas telas de venda só as 4 básicas (as demais formas padrão nascem ocultas)
+    assert.deepEqual(
+      fs1.filter((f) => !(f as Forma & { ocultarVenda: boolean }).ocultarVenda).map((f) => f.nome),
+      ['Dinheiro', 'Pix', 'Cartão de Crédito', 'Cartão de Débito'],
+      'empresa nova: só Dinheiro, Pix e cartões nas vendas',
+    );
     assert.equal((dinheiro as Forma & { maxParcelas: number }).maxParcelas, 1, 'Dinheiro só à vista');
     assert.equal(dinheiro.meioNfe, '01');
     assert.equal(dinheiro.contaEfetivaNome, 'Caixa Diário');

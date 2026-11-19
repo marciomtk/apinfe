@@ -1765,6 +1765,18 @@ try {
     assert.equal(Math.round((depois[gavetaId] - antes[gavetaId]) * 100) / 100, 70, 'gaveta: +100 − 50 + 20 (OS 5)');
     assert.equal((await chamar('GET', '/financeiro/transferencias', tokB)).corpo.length, 0, 'outra empresa não vê');
 
+    // Venda do PDV com a forma cadastrada: o grupo sai do meio da NF-e (03 = crédito) e o movimento guarda a forma
+    const credito = formaDe('03');
+    const antesCredito = s.resumo.porGrupo.credito ?? 0;
+    const vPdv = await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas`, tokOp, { descricao: 'Venda 1', formaPagamentoId: credito, valor: 40, origemId: 'venda-pdv-1' });
+    assert.equal(vPdv.status, 201, JSON.stringify(vPdv.corpo));
+    s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
+    assert.equal(s.resumo.porGrupo.credito, antesCredito + 40, 'crédito pelo meio da forma');
+    assert.equal(s.resumo.gaveta, 70, 'cartão não entra na gaveta');
+    const formaB = ((await chamar('GET', '/formas-pagamento', tokB)).corpo as { id: string }[])[0].id;
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas`, tokOp, { descricao: 'Venda 2', formaPagamentoId: formaB, valor: 10, origemId: 'x' })).status, 400, 'forma de outra empresa');
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas`, tokOp, { descricao: 'Venda 3', valor: 10, origemId: 'x' })).status, 400, 'sem forma nem grupo');
+
     // Fecha com R$ 65 contados; caixa fechado não recebe; reabre com o valor do fechamento sem ajuste
     const fechada = await chamar('POST', `/caixa/sessoes/${sessaoId}/fechar`, tokOp, { conferido: 65 });
     assert.equal(fechada.status, 200, JSON.stringify(fechada.corpo));

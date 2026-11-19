@@ -46,7 +46,9 @@ export const zFechar = z.object({
 });
 export const zVenda = z.object({
   descricao: z.string().trim().min(1).max(200),
-  grupo: z.enum(GRUPOS),
+  /** Sem a forma cadastrada (vendas antigas): o grupo informado. Com ela, o grupo sai do meio da NF-e da forma */
+  grupo: z.enum(GRUPOS).optional(),
+  formaPagamentoId: zUuid.nullish(),
   valor: zPositivo,
   origemId: zTexto(60),
   observacao: zTexto(500),
@@ -594,7 +596,24 @@ export async function reabrirCaixa(trx: Trx, sessaoId: string, u: UsuarioCaixa) 
 /** Venda do PDV paga no caixa */
 export async function registrarVenda(trx: Trx, sessaoId: string, d: z.infer<typeof zVenda>, u: UsuarioCaixa) {
   await sessaoAberta(trx, sessaoId, u);
-  const m = await inserirMov(trx, { sessaoId, tipo: 'venda', descricao: d.descricao, valor: d.valor, grupo: d.grupo, observacao: d.observacao, origem: 'pdv', origemId: d.origemId });
+  let grupo = d.grupo;
+  if (d.formaPagamentoId) {
+    const forma = await trx.selectFrom('formasPagamento').select(['meioNfe']).where('id', '=', d.formaPagamentoId).executeTakeFirst();
+    if (!forma) throw requisicaoInvalida('Forma de pagamento não encontrada', { formaPagamentoId: 'Escolha da lista' });
+    grupo = grupoDoMeio(forma.meioNfe);
+  }
+  if (!grupo) throw requisicaoInvalida('Informe a forma de pagamento', { formaPagamentoId: 'Campo obrigatório' });
+  const m = await inserirMov(trx, {
+    sessaoId,
+    tipo: 'venda',
+    descricao: d.descricao,
+    valor: d.valor,
+    grupo,
+    formaPagamentoId: d.formaPagamentoId ?? null,
+    observacao: d.observacao,
+    origem: 'pdv',
+    origemId: d.origemId,
+  });
   return { id: m.id };
 }
 

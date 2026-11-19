@@ -6,7 +6,7 @@ import { excluirVariacao, listarVariacoes, paginarVariacoes, salvarVariacao, zFi
 import { excluirModelo, listarModelos, salvarModelo, zModeloEtiqueta } from './etiquetas.js';
 import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zImportar, zMovimentacao } from './movimentacoes.js';
 import { importarProdutos, zImportarProdutos } from './importarProdutos.js';
-import { atualizarParcial, atualizarPrecos, atualizarSaldos, definirAtivo, excluirProdutos, listarProdutos, listarProdutosPagina, salvarProduto, zFiltroProdutos, zPrecos, zProduto, zProdutoParcial, zSaldos } from './produtos.js';
+import { atualizarParcial, atualizarPrecos, atualizarSaldos, buscarProdutosPdv, definirAtivo, excluirProdutos, listarProdutos, listarProdutosPagina, salvarProduto, zFiltroProdutos, zPrecos, zProduto, zProdutoParcial, zBuscaPdv, zIdsConsulta, zSaldos } from './produtos.js';
 
 const zIds = z.object({ ids: z.array(zUuid).min(1, 'Informe os produtos').max(1000) });
 
@@ -143,8 +143,16 @@ estoqueRotas.delete('/etiquetas-modelos/:id', async (req, res) => {
 /** /api/produtos — produtos da empresa */
 export const produtosRotas = Router();
 
+// GET /api/produtos → todos; ?ids=a,b,c → só esses (PDV: itens do carrinho, insumos da ficha, componentes do kit)
 produtosRotas.get('/', async (req, res) => {
-  res.json(await noTenant(req, (trx) => listarProdutos(trx)));
+  const { ids } = validar(zIdsConsulta, req.query);
+  res.json(await noTenant(req, (trx) => listarProdutos(trx, ids)));
+});
+
+// GET /api/produtos/pdv?busca=&limite=8 → { itens, componentes }: busca da frente de caixa (código/EAN exato primeiro)
+produtosRotas.get('/pdv', async (req, res) => {
+  const f = validar(zBuscaPdv, req.query);
+  res.json(await noTenant(req, (trx) => buscarProdutosPdv(trx, f)));
 });
 
 // GET /api/produtos/pagina?busca=&aba=todos|simples|...&formato=kit,simples&status=ativo&pagina=1&limite=10&ordem=nome&direcao=asc

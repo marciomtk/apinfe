@@ -962,6 +962,19 @@ try {
     assert.equal((await chamar('POST', '/produtos', tokA, { ...corpoKit, kit: [] })).status, 400, 'kit sem itens');
     assert.equal((await chamar('POST', '/produtos', tokA, { ...corpoKit, kit: [{ produtoId: pai.id, quantidade: 1 }] })).status, 400, 'produto com variação precisa da variação');
     assert.equal((await chamar('POST', '/produtos', tokA, { ...corpoKit, kit: [{ produtoId: combo.corpo.id, quantidade: 1 }] })).status, 400, 'kit dentro de kit');
+    // Busca do PDV: o código exato vem primeiro; kit traz os componentes; ?ids= traz só os pedidos
+    type Pdv = { itens: P[]; componentes: P[] };
+    const pdvKit = (await chamar('GET', '/produtos/pdv?busca=combo', tokA)).corpo as Pdv;
+    assert.deepEqual(pdvKit.itens.map((x) => x.nome), ['COMBO ESPECIAL']);
+    assert.deepEqual(pdvKit.componentes.map((x) => x.id).sort(), [coca.id, pai.id].sort(), 'componentes do kit');
+    assert.ok((pdvKit.componentes.find((x) => x.id === pai.id) as P & { grade: unknown[] }).grade.length > 0, 'componente com variação traz a grade');
+    const pdvCodigo = (await chamar('GET', `/produtos/pdv?busca=${combo.corpo.codigo}`, tokA)).corpo as Pdv;
+    assert.equal(pdvCodigo.itens[0].id, combo.corpo.id, 'código exato primeiro');
+    assert.deepEqual((await chamar('GET', '/produtos/pdv?busca=', tokA)).corpo, { itens: [], componentes: [] });
+    assert.deepEqual(((await chamar('GET', '/produtos/pdv?busca=combo', tokB)).corpo as Pdv).itens, [], 'outra empresa não vê');
+    const porIds = (await chamar('GET', `/produtos?ids=${coca.id},${combo.corpo.id}`, tokA)).corpo as P[];
+    assert.deepEqual(porIds.map((x) => x.id).sort(), [coca.id, combo.corpo.id].sort());
+    assert.equal((await chamar('GET', '/produtos?ids=abc', tokA)).status, 400);
     const excluirDoKit = await chamar('POST', '/produtos/excluir', tokA, { ids: [pai.id] });
     assert.equal(excluirDoKit.status, 409, 'produto que compõe um kit');
     assert.match(excluirDoKit.corpo.erro, /composição do kit "COMBO ESPECIAL"/);

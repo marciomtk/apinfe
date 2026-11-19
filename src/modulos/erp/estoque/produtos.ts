@@ -263,6 +263,53 @@ export async function listarProdutos(trx: Trx, ids?: string[]) {
   return montarProdutos(trx, linhas);
 }
 
+/* ---------- Busca da frente de caixa (PDV online: nada de carregar o catálogo inteiro) ---------- */
+
+export const zBuscaPdv = z.object({
+  busca: z.string().trim().max(100).default(''),
+  limite: z.coerce.number().int().min(1).max(30).default(8),
+});
+
+/** "a,b,c" → ids válidos (até 200), para GET /produtos?ids= */
+export const zIdsConsulta = z.object({
+  ids: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v.split(',').map((x) => x.trim()).filter(Boolean)))
+    .pipe(z.array(zUuid).max(200).optional()),
+});
+
+/**
+ * Produtos que dá para vender (ativos: simples, com variação e kit) que batem com o texto: primeiro o código
+ * ou o código de barras exato (do produto ou de uma linha da grade, o leitor manda o código inteiro), depois os
+ * nomes. Uma consulta só. Kits vêm com os componentes em `componentes` (nome, unidade e saldo para a tela).
+ */
+export async function buscarProdutosPdv(trx: Trx, f: z.infer<typeof zBuscaPdv>) {
+  if (!f.busca) return { itens: [], componentes: [] };
+  const like = `%${f.busca.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+  const exato = sql<boolean>`(ean = ${f.busca} or codigo::text = ${f.busca} or exists (select 1 from estoque_produto_grade g where g.produto_id = estoque_produtos.id and g.ativo and g.ean = ${f.busca}))`;
+  const linhas = await trx
+    .selectFrom('estoqueProdutos')
+    .select(COLUNAS)
+    .where('ativo', '=', true)
+    .where(sql<string>`formato::text`, 'in', ['simples', 'variacao', 'kit'])
+    .where(sql<boolean>`(${exato} or nome ilike ${like})`)
+    .orderBy(sql`case when ${exato} then 0 else 1 end`)
+    .orderBy(sql`lower(nome)`)
+    .limit(f.limite)
+    .execute();
+  const itens = await montarProdutos(trx, linhas);
+  const idsComponentes = [
+    ...new Set(
+      linhas
+        .filter((l) => l.formato === 'kit')
+        .flatMap((l) => ((l.kit as { produtoId: string }[] | null) ?? []).map((k) => k.produtoId))
+        .filter((id) => !linhas.some((l) => l.id === id)),
+    ),
+  ];
+  return { itens, componentes: await listarProdutos(trx, idsComponentes) };
+}
+
 /* ---------- Lista paginada (tela de produtos) ---------- */
 
 const FORMATOS = ['simples', 'variacao', 'kit', 'materia-prima', 'uso-consumo'] as const;

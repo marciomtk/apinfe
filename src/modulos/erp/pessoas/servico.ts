@@ -10,7 +10,7 @@ import { conferirMunicipio } from '../../municipios.js';
 import type { Trx } from '../../../db/contexto.js';
 import type { Pessoa } from '../../../db/esquema.js';
 import { cnpjValido, cpfValido } from '../../../core/documentos.js';
-import { naoEncontrado } from '../../../core/erros.js';
+import { naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
 import { zObrigatorio, zPaginacao, zSoDigitos, zTexto } from '../../../core/http.js';
 
 /** Telefone/CEP: grava só dígitos (a tela aplica a máscara) */
@@ -304,6 +304,14 @@ export async function alterarPessoa(trx: Trx, id: string, dados: PessoaEntrada) 
 }
 
 export async function excluirPessoas(trx: Trx, ids: string[]) {
+  // O cliente padrão da frente de caixa (ex.: CONSUMIDOR NÃO INFORMADO) não sai: toda venda de balcão usa ele
+  const padrao = await trx
+    .selectFrom('configuracaoPdv')
+    .innerJoin('pessoas', 'pessoas.id', 'configuracaoPdv.clientePadraoId')
+    .select('pessoas.nome')
+    .where('configuracaoPdv.clientePadraoId', 'in', ids)
+    .executeTakeFirst();
+  if (padrao) throw requisicaoInvalida(`${padrao.nome} é o cliente padrão da frente de caixa: troque nas configurações do PDV antes de excluir`);
   const r = await trx.deleteFrom('pessoas').where('id', 'in', ids).executeTakeFirst();
   return Number(r.numDeletedRows);
 }

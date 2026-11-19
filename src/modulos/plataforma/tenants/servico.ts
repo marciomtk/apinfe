@@ -253,6 +253,8 @@ export async function criarTenant(trx: Trx, d: TenantEntrada, tipoUsuario: 'mast
   await sql`select criar_cadastros_estoque_padrao(${t.id}::uuid)`.execute(trx);
   // Modelos de etiqueta pré-cadastrados (A4 de 14 e 21, gôndola e rolo de 3 colunas), editáveis
   await sql`select criar_etiquetas_padrao(${t.id}::uuid)`.execute(trx);
+  // Cliente padrão do PDV (CONSUMIDOR NÃO INFORMADO), editável; não pode ser excluído enquanto for o padrão
+  await sql`select criar_cliente_consumidor_padrao(${t.id}::uuid)`.execute(trx);
   return { cliente: await obterTenant(trx, t.id), senhaInicial };
 }
 

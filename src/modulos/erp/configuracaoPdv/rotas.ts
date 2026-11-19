@@ -15,7 +15,8 @@ export const configuracaoPdvRotas = Router();
 const zConfiguracao = z.object({
   permitirAlterarValor: z.boolean().default(false),
   vendedorPadraoId: zUuid.nullable().default(null),
-  clientePadraoId: zUuid.nullable().default(null),
+  /** Obrigatório: venda de balcão sai para ele (pré-cadastrado: CONSUMIDOR NÃO INFORMADO) */
+  clientePadraoId: zUuid,
 });
 
 async function ler(trx: Trx) {
@@ -45,10 +46,8 @@ configuracaoPdvRotas.put('/', exigirAdministrador, async (req, res) => {
         const u = await trx.selectFrom('usuarios').select('id').where('id', '=', d.vendedorPadraoId).where('ativo', '=', true).executeTakeFirst();
         if (!u) throw requisicaoInvalida('Vendedor não encontrado', { vendedorPadraoId: 'Selecione um usuário ativo' });
       }
-      if (d.clientePadraoId) {
-        const p = await trx.selectFrom('pessoas').select('id').where('id', '=', d.clientePadraoId).executeTakeFirst();
-        if (!p) throw requisicaoInvalida('Cliente não encontrado', { clientePadraoId: 'Selecione um cliente cadastrado' });
-      }
+      const p = await trx.selectFrom('pessoas').select('id').where('id', '=', d.clientePadraoId).executeTakeFirst();
+      if (!p) throw requisicaoInvalida('Cliente não encontrado', { clientePadraoId: 'Selecione um cliente cadastrado' });
       await trx
         .insertInto('configuracaoPdv')
         .values(d)

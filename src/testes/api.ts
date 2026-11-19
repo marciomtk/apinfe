@@ -209,18 +209,18 @@ try {
     assert.equal((await chamar('POST', '/auth/login', undefined, { usuario: 'adm.a', senha: senhas.a })).status, 200);
   });
 
-  await passo('sequência por tenant nas pessoas (A: 1, 2 · B: 1)', async () => {
+  await passo('sequência por tenant nas pessoas (A: 2, 3 · B: 2; o 1 é o CONSUMIDOR NÃO INFORMADO)', async () => {
     const p1 = await chamar('POST', '/pessoas', tokA, { tipoPessoa: 'fisica', documento: '529.982.247-25', nome: 'Cliente A1', papeis: { cliente: true, fornecedor: false, transportadora: false } });
     assert.equal(p1.status, 201, JSON.stringify(p1.corpo));
     const p2 = await chamar('POST', '/pessoas', tokA, { tipoPessoa: 'juridica', nome: 'Fornecedor A2', papeis: { cliente: false, fornecedor: true, transportadora: false } });
     const p3 = await chamar('POST', '/pessoas', tokB, { tipoPessoa: 'juridica', nome: 'Cliente B1', papeis: { cliente: true, fornecedor: false, transportadora: false } });
-    assert.deepEqual([p1.corpo.codigo, p2.corpo.codigo, p3.corpo.codigo], [1, 2, 1]);
+    assert.deepEqual([p1.corpo.codigo, p2.corpo.codigo, p3.corpo.codigo], [2, 3, 2]);
     pessoaA = p1.corpo.id;
   });
 
   await passo('B não vê nem altera nem exclui as pessoas de A', async () => {
     const lista = await chamar('GET', '/pessoas?situacao=todos', tokB);
-    assert.deepEqual(lista.corpo.itens.map((p: { nome: string }) => p.nome), ['Cliente B1']);
+    assert.deepEqual(lista.corpo.itens.map((p: { nome: string }) => p.nome), ['Cliente B1', 'CONSUMIDOR NÃO INFORMADO']);
     assert.equal((await chamar('GET', `/pessoas/${pessoaA}`, tokB)).status, 404);
     const put = await chamar('PUT', `/pessoas/${pessoaA}`, tokB, { tipoPessoa: 'juridica', nome: 'invadido', papeis: { cliente: true, fornecedor: false, transportadora: false } });
     assert.equal(put.status, 404);
@@ -279,23 +279,24 @@ try {
   });
 
   await passo('lista de pessoas paginada no servidor (contadores das abas, ordem, filtros, por ids)', async () => {
-    // A tem: Cliente A1 (ativo), Fornecedor A2 (ativo) e Distribuidora Teste (inativa)
+    // A tem: Cliente A1 (ativo), Fornecedor A2 (ativo), Distribuidora Teste (inativa) e o CONSUMIDOR NÃO INFORMADO
+    // pré-cadastrado (pessoa física, ativo)
     const todos = await chamar('GET', '/pessoas?situacao=todos', tokA);
-    assert.deepEqual(todos.corpo.contagens, { todos: 3, ativo: 2, inativo: 1 });
-    assert.equal(todos.corpo.total, 3);
+    assert.deepEqual(todos.corpo.contagens, { todos: 4, ativo: 3, inativo: 1 });
+    assert.equal(todos.corpo.total, 4);
     const inativos = await chamar('GET', '/pessoas?situacao=inativo', tokA);
     assert.equal(inativos.corpo.total, 1);
-    assert.equal(inativos.corpo.contagens.todos, 3, 'contadores não dependem da aba');
+    assert.equal(inativos.corpo.contagens.todos, 4, 'contadores não dependem da aba');
     const desc = await chamar('GET', '/pessoas?situacao=todos&ordem=nome&direcao=desc', tokA);
-    assert.deepEqual(desc.corpo.itens.map((x: { nome: string }) => x.nome), ['Fornecedor A2', 'Distribuidora Teste', 'Cliente A1']);
+    assert.deepEqual(desc.corpo.itens.map((x: { nome: string }) => x.nome), ['Fornecedor A2', 'Distribuidora Teste', 'CONSUMIDOR NÃO INFORMADO', 'Cliente A1']);
     const pagina2 = await chamar('GET', '/pessoas?situacao=todos&limite=2&pagina=2', tokA);
-    assert.equal(pagina2.corpo.itens.length, 1);
-    assert.equal(pagina2.corpo.total, 3);
+    assert.equal(pagina2.corpo.itens.length, 2);
+    assert.equal(pagina2.corpo.total, 4);
     assert.equal((await chamar('GET', '/pessoas?situacao=todos&cidade=salv', tokA)).corpo.total, 1, 'filtro por cidade');
     assert.equal((await chamar('GET', '/pessoas?situacao=todos&documento=11.444', tokA)).corpo.total, 1, 'filtro por documento com máscara');
-    assert.equal((await chamar('GET', '/pessoas?situacao=todos&tipo=fís', tokA)).corpo.total, 1, 'filtro por tipo');
+    assert.equal((await chamar('GET', '/pessoas?situacao=todos&tipo=fís', tokA)).corpo.total, 2, 'filtro por tipo');
     // Mais filtros em lista (vários valores separados por vírgula)
-    assert.equal((await chamar('GET', '/pessoas?situacao=todos&tipo=fisica', tokA)).corpo.total, 1, 'filtro por tipo (lista)');
+    assert.equal((await chamar('GET', '/pessoas?situacao=todos&tipo=fisica', tokA)).corpo.total, 2, 'filtro por tipo (lista)');
     assert.equal((await chamar('GET', '/pessoas?situacao=todos&tipo=fisica,estrangeira', tokA)).corpo.total, (await chamar('GET', '/pessoas?situacao=todos&tipo=fís', tokA)).corpo.total + (await chamar('GET', '/pessoas?situacao=todos&tipo=estrangeira', tokA)).corpo.total, 'vários tipos');
     const fornecedores = await chamar('GET', '/pessoas?situacao=todos&papel=fornecedor', tokA);
     assert.deepEqual(fornecedores.corpo.contagens, { todos: 2, ativo: 1, inativo: 1 });
@@ -2086,22 +2087,36 @@ try {
     assert.equal(impB.nfe, null);
   });
 
-  await passo('ERP: configurações da frente de caixa (valor unitário, vendedor e cliente padrão, por empresa)', async () => {
-    const ler = async (tok = tokA) => (await chamar('GET', '/configuracao-pdv', tok)).corpo;
-    assert.deepEqual(await ler(), { permitirAlterarValor: false, vendedorPadrao: null, clientePadrao: null }, 'padrão sem linha');
+  await passo('ERP: configurações da frente de caixa (valor unitário, vendedor e cliente padrão obrigatório, por empresa)', async () => {
+    type C = { permitirAlterarValor: boolean; vendedorPadrao: { id: string; nome: string } | null; clientePadrao: { id: string; nome: string; documento: string } | null };
+    const ler = async (tok = tokA) => (await chamar('GET', '/configuracao-pdv', tok)).corpo as C;
+    // Empresa nova: CONSUMIDOR NÃO INFORMADO pré-cadastrado e já como cliente padrão
+    const inicial = await ler();
+    assert.equal(inicial.permitirAlterarValor, false);
+    assert.equal(inicial.vendedorPadrao, null);
+    assert.equal(inicial.clientePadrao?.nome, 'CONSUMIDOR NÃO INFORMADO');
+    const consumidorA = inicial.clientePadrao!.id;
+    const consumidorB = (await ler(tokB)).clientePadrao!.id;
+    assert.notEqual(consumidorA, consumidorB, 'um por empresa');
+    // Cliente padrão obrigatório
+    assert.equal((await chamar('PUT', '/configuracao-pdv', tokA, { permitirAlterarValor: true })).status, 400, 'sem cliente padrão');
     const vendedor = ((await chamar('GET', '/ordens-servico/responsaveis', tokA)).corpo as { id: string; nome: string }[])[0];
     const r = await chamar('PUT', '/configuracao-pdv', tokA, { permitirAlterarValor: true, vendedorPadraoId: vendedor.id, clientePadraoId: pessoaA });
     assert.equal(r.status, 200, JSON.stringify(r.corpo));
     assert.equal(r.corpo.permitirAlterarValor, true);
     assert.deepEqual(r.corpo.vendedorPadrao, vendedor);
-    assert.equal(r.corpo.clientePadrao.id, pessoaA);
     assert.equal(r.corpo.clientePadrao.nome, 'Cliente A1');
     // Cadastro de outra empresa não vale (RLS: não encontra)
     const vendB = ((await chamar('GET', '/ordens-servico/responsaveis', tokB)).corpo as { id: string }[])[0];
-    assert.equal((await chamar('PUT', '/configuracao-pdv', tokA, { vendedorPadraoId: vendB.id })).status, 400, 'vendedor de outra empresa');
-    assert.deepEqual(await ler(tokB), { permitirAlterarValor: false, vendedorPadrao: null, clientePadrao: null }, 'por empresa');
-    // Limpar os padrões
-    assert.deepEqual((await chamar('PUT', '/configuracao-pdv', tokA, { permitirAlterarValor: false })).corpo, { permitirAlterarValor: false, vendedorPadrao: null, clientePadrao: null });
+    assert.equal((await chamar('PUT', '/configuracao-pdv', tokA, { vendedorPadraoId: vendB.id, clientePadraoId: pessoaA })).status, 400, 'vendedor de outra empresa');
+    assert.equal((await chamar('PUT', '/configuracao-pdv', tokA, { clientePadraoId: consumidorB })).status, 400, 'cliente de outra empresa');
+    // O cliente padrão não pode ser excluído
+    const ex = await chamar('DELETE', '/pessoas', tokA, { ids: [pessoaA] });
+    assert.equal(ex.status, 400, JSON.stringify(ex.corpo));
+    assert.match(ex.corpo.mensagem ?? ex.corpo.erro ?? JSON.stringify(ex.corpo), /cliente padrão da frente de caixa/);
+    // Volta ao consumidor e limpa o vendedor
+    const v = await chamar('PUT', '/configuracao-pdv', tokA, { permitirAlterarValor: false, clientePadraoId: consumidorA });
+    assert.deepEqual(v.corpo, { ...inicial });
   });
 
   await passo('ERP: favoritos do usuário (menus e relatórios, por usuário, importação do navegador)', async () => {

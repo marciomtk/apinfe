@@ -36,6 +36,20 @@ export function traduzirErroBanco(e: unknown): ErroApi | undefined {
       return semPermissao('Acesso negado a este registro');
     case 'P0001': // raise exception das regras do banco
       return requisicaoInvalida(err.message ?? 'Operação não permitida');
+    // Regras das funções do banco (ex.: registrar_venda_pdv): SQLSTATE próprios com o status HTTP
+    case 'PV400':
+      return requisicaoInvalida(err.message ?? 'Operação não permitida');
+    case 'PV403':
+      return semPermissao(err.message);
+    case 'PV404':
+      return naoEncontrado(err.message);
+    case 'PV409':
+      return conflito(err.message ?? 'Operação não permitida');
+    // Disputa por trava que sobrou depois das repetições automáticas: o cliente pode tentar de novo
+    case '40P01': // deadlock_detected
+    case '40001': // serialization_failure
+    case '55P03': // lock_not_available (lock_timeout)
+      return new ErroApi(503, 'O sistema está ocupado no momento. Tente de novo.', 'ocupado');
   }
   return undefined;
 }

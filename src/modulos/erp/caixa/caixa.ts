@@ -123,9 +123,14 @@ async function exigirOperador(trx: Trx, contaId: string, u: UsuarioCaixa) {
   if (!(await podeOperar(trx, contaId, u))) throw semPermissao('Seu usuário não está vinculado a este caixa');
 }
 
-/** Sessão aberta (para operar): confere caixa e permissão */
-export async function sessaoAberta(trx: Trx, sessaoId: string, u: UsuarioCaixa) {
-  const s = await trx.selectFrom('caixaSessoes').selectAll().where('id', '=', sessaoId).executeTakeFirst();
+/**
+ * Sessão aberta (para operar): confere caixa e permissão. Trava a linha da sessão até o fim da transação:
+ * 'compartilhada' (padrão) para lançar no caixa — vários lançamentos ao mesmo tempo, mas o fechamento espera;
+ * 'exclusiva' no fechamento — espera os lançamentos em andamento e nenhum entra depois.
+ */
+export async function sessaoAberta(trx: Trx, sessaoId: string, u: UsuarioCaixa, trava: 'compartilhada' | 'exclusiva' = 'compartilhada') {
+  const consulta = trx.selectFrom('caixaSessoes').selectAll().where('id', '=', sessaoId);
+  const s = await (trava === 'exclusiva' ? consulta.forUpdate() : consulta.forShare()).executeTakeFirst();
   if (!s) throw naoEncontrado('Abertura de caixa não encontrada');
   if (s.fechadaEm) throw conflito('Este caixa já foi fechado. Abra o caixa novamente para continuar.');
   await exigirOperador(trx, s.contaId, u);
@@ -501,7 +506,8 @@ async function categoriaDaOperacao(trx: Trx, operacao: 'quebra-caixa' | 'sobra-c
  *  - guarda a conferência, o que ficou na gaveta (base da próxima abertura) e os ajustes (Reabrir desfaz).
  */
 export async function fecharCaixa(trx: Trx, sessaoId: string, d: z.infer<typeof zFechar>, u: UsuarioCaixa) {
-  const sessao = await sessaoAberta(trx, sessaoId, u);
+  // Trava exclusiva: as vendas em andamento terminam antes e nenhuma entra durante a conferência
+  const sessao = await sessaoAberta(trx, sessaoId, u, 'exclusiva');
   const linhas = await linhasConferencia(trx, sessaoId);
   const informado = new Map(d.conferencia.map((c) => [c.chave, c.conferido]));
   if (d.conferido !== undefined && !informado.has('dinheiro')) informado.set('dinheiro', d.conferido);

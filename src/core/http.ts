@@ -23,6 +23,25 @@ export function noTenant<T>(req: Request, fn: (trx: Trx) => Promise<T>) {
   return comTenant(u.tenantId, u.id, fn, req.method === 'GET');
 }
 
+/** Erros de concorrência em que repetir a transação inteira resolve (nada foi gravado) */
+const REPETIVEIS = new Set(['40P01', '40001', '55P03']);
+
+/**
+ * Repete a transação quando o banco a desfez por concorrência (deadlock, serialização ou espera de trava
+ * esgotada), com uma pequena espera aleatória. Use só com operações idempotentes ou atômicas: a transação
+ * desfeita não deixou nada gravado.
+ */
+export async function repetirSeConcorrencia<T>(fn: () => Promise<T>, tentativas = 4): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (i >= tentativas || !REPETIVEIS.has((e as { code?: string }).code ?? '')) throw e;
+      await new Promise((r) => setTimeout(r, 25 * 2 ** i + Math.random() * 50));
+    }
+  }
+}
+
 /** Transação da plataforma com o usuário do adm logado (rotas /api/plataforma) */
 export function naPlataforma<T>(req: Request, fn: (trx: Trx) => Promise<T>) {
   const u = req.usuario;

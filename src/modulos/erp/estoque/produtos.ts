@@ -556,7 +556,9 @@ export async function atualizarPrecos(trx: Trx, itens: z.infer<typeof zPrecos>) 
 
 /** Saldo (+/-) e custos das compras, no produto ou na linha da grade; devolve os produtos como ficaram */
 export async function atualizarSaldos(trx: Trx, itens: z.infer<typeof zSaldos>) {
-  for (const it of itens) {
+  // Sempre na mesma ordem (produto, linha da grade): duas transações com os mesmos produtos não se travam em ciclo
+  const ordenados = [...itens].sort((a, b) => a.id.localeCompare(b.id) || (a.gradeId ?? '').localeCompare(b.gradeId ?? ''));
+  for (const it of ordenados) {
     const custos = {
       ...(it.custoMedio !== undefined && { custoMedio: it.custoMedio }),
       ...(it.custoUltimaCompra !== undefined && { custoUltimaCompra: it.custoUltimaCompra }),

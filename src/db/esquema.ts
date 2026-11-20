@@ -818,6 +818,8 @@ export interface VendasPdvTabela extends ColunasTenant {
   nfce: Generated<'rascunho' | 'emitida' | 'cancelada'>;
   receitaId: string | null;
   dados: ColumnType<Record<string, unknown>, string, string>;
+  /** Consumo de estoque aplicado pela venda (migração 0088) */
+  consumo: ColumnType<{ produtoId: string; gradeId: string | null; quantidade: number }[], string | undefined, string>;
 }
 
 /** Orçamento de serviço: réplica da OS sem faturamento nem estoque; vira OS (os_id) — migração 0078 */

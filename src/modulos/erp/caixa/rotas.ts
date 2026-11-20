@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import { naoAutenticado } from '../../../core/erros.js';
-import { noTenant, validar, zUuid } from '../../../core/http.js';
+import { noTenant, repetirSeConcorrencia, validar, zUuid } from '../../../core/http.js';
 import {
   abrirCaixa,
   estadoCaixas,
@@ -27,7 +27,7 @@ import {
   zVenda,
 } from './caixa.js';
 import { enviarComprovante, zComprovanteEmail } from './comprovante.js';
-import { excluirVendaPdv, listarVendasPdv, registrarVendaPdv, zFiltroVendasPdv, zVendaPdv } from './vendasPdv.js';
+import { conferirVendaPdv, excluirVendaPdv, listarVendasPdv, obterVendaPdv, registrarVendaPdv, zFiltroVendasPdv, zVendaPdv } from './vendasPdv.js';
 
 /** /api/caixa — frente de caixa: caixas, abertura/fechamento, suprimento, sangria, vendas e faturamento */
 export const caixaRotas = Router();
@@ -101,11 +101,21 @@ caixaRotas.post('/sessoes/:id/vendas', async (req, res) => {
   res.status(201).json(await noTenant(req, (trx) => registrarVenda(trx, id, d, usuario(req))));
 });
 
-// POST /api/caixa/sessoes/:id/vendas-pdv — grava a venda do PDV: número, conta a receber e recebimentos no caixa
+// POST /api/caixa/sessoes/:id/vendas-pdv — grava a venda do PDV numa transação só (estoque, conta a receber,
+// recebimentos no caixa e a venda). Idempotente pelo id: repetir devolve a venda já gravada (repetida: true)
 caixaRotas.post('/sessoes/:id/vendas-pdv', async (req, res) => {
   const id = sessaoDaUrl(req);
   const d = validar(zVendaPdv, req.body);
-  res.status(201).json(await noTenant(req, (trx) => registrarVendaPdv(trx, id, d, usuario(req))));
+  conferirVendaPdv(d);
+  const u = usuario(req);
+  const venda = await repetirSeConcorrencia(() => noTenant(req, (trx) => registrarVendaPdv(trx, id, d, u)));
+  res.status(venda.repetida ? 200 : 201).json(venda);
+});
+
+// GET /api/caixa/vendas-pdv/:id → a venda (conferir se uma venda com resposta perdida foi gravada)
+caixaRotas.get('/vendas-pdv/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  res.json(await noTenant(req, (trx) => obterVendaPdv(trx, id)));
 });
 
 // GET /api/caixa/vendas-pdv?pagina&limite&sessaoId&de&ate&busca → { itens, total, pagina, limite }
@@ -118,7 +128,8 @@ caixaRotas.get('/vendas-pdv', async (req, res) => {
 // DELETE /api/caixa/vendas-pdv/:id — exclui a venda (NFC-e não emitida, caixa ainda aberto)
 caixaRotas.delete('/vendas-pdv/:id', async (req, res) => {
   const id = validar(zUuid, req.params.id);
-  res.json(await noTenant(req, (trx) => excluirVendaPdv(trx, id, usuario(req))));
+  const u = usuario(req);
+  res.json(await repetirSeConcorrencia(() => noTenant(req, (trx) => excluirVendaPdv(trx, id, u))));
 });
 
 // POST /api/caixa/vendas/email { para, venda } — comprovante da venda do PDV por e-mail (tela "Venda concluída")

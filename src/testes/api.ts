@@ -1803,56 +1803,121 @@ try {
     assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas`, tokOp, { descricao: 'Venda 2', formaPagamentoId: formaB, valor: 10, origemId: 'x' })).status, 400, 'forma de outra empresa');
     assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas`, tokOp, { descricao: 'Venda 3', valor: 10, origemId: 'x' })).status, 400, 'sem forma nem grupo');
 
-    // Venda completa do PDV: número, conta a receber (origem pdv, categoria "Frente de caixa") e recebimentos.
-    // R$ 60 pagos com R$ 30 em dinheiro (troco de R$ 10: entram R$ 20) + R$ 40 no crédito em 3x (gera quitado)
+    // Venda completa do PDV (função do banco, atômica): estoque, número, conta a receber (origem pdv, categoria
+    // "Frente de caixa") e recebimentos no caixa, numa transação só
+    const novoProduto = async (corpo: Record<string, unknown>) => {
+      const r = await chamar('POST', '/produtos', tokA, { unidade: 'Unidade (UN)', ...corpo });
+      assert.equal(r.status, 201, JSON.stringify(r.corpo));
+      return r.corpo.id as string;
+    };
+    const refri = await novoProduto({ nome: 'REFRI PDV', valor: 10 });
+    const queijo = await novoProduto({ nome: 'QUEIJO PDV', formato: 'materia-prima' });
+    // Pizza não controla estoque: a ficha rende 2 e usa 0,5 de queijo (cada pizza vendida baixa 0,25)
+    const pizza = await novoProduto({ nome: 'PIZZA PDV', valor: 8, controlaEstoque: false, fichaTecnica: { rendimento: 2, nos: [{ id: 'q', tipo: 'insumo', produtoId: queijo, quantidade: 0.5 }] } });
+    // Combo: 2 refris por kit (o kit não tem estoque próprio: saem os componentes)
+    const comboPdv = await novoProduto({ nome: 'COMBO PDV', formato: 'kit', valor: 15, kit: [{ produtoId: refri, quantidade: 2, valorUnitario: 7.5 }] });
+    const entrada = await chamar('POST', '/estoque/movimentacoes', tokA, {
+      data: '2026-11-01',
+      descricao: 'Estoque do PDV',
+      itens: [
+        { produtoId: refri, tipo: 'entrada', quantidade: 20 },
+        { produtoId: queijo, tipo: 'entrada', quantidade: 5 },
+      ],
+    });
+    assert.equal(entrada.status, 201, JSON.stringify(entrada.corpo));
+    const saldoDe = async (id: string) => ((await chamar('GET', `/produtos?ids=${id}`, tokA)).corpo as { estoque: number }[])[0].estoque;
+
+    // 1 refri + 2 pizzas + 1 combo = R$ 41: R$ 11 em dinheiro (troco de R$ 10: entra R$ 1) + R$ 40 no crédito em 3x
     const dinheiroId = formaDe('01');
+    const pixId = formaDe('17');
     const vendaPdv = {
       id: crypto.randomUUID(),
-      itens: [{ produtoId: crypto.randomUUID(), nome: 'COCA LATA', quantidade: 2, valor: 30 }],
-      total: 60,
+      itens: [
+        { produtoId: refri, nome: 'REFRI PDV', quantidade: 1, valor: 10 },
+        { produtoId: pizza, nome: 'PIZZA PDV', quantidade: 2, valor: 8 },
+        { produtoId: comboPdv, nome: 'COMBO PDV', quantidade: 1, valor: 15 },
+      ],
+      total: 41,
       pagamentos: [
-        { formaPagamentoId: dinheiroId, nome: 'Dinheiro', valor: 30 },
+        { formaPagamentoId: dinheiroId, nome: 'Dinheiro', valor: 11 },
         { formaPagamentoId: credito, nome: 'Cartão de Crédito', valor: 40, parcelas: 3 },
       ],
       troco: 10,
       cliente: 'CONSUMIDOR NÃO INFORMADO',
     };
+    const urlVenda = `/caixa/sessoes/${sessaoId}/vendas-pdv`;
     const antesVenda = s.resumo;
-    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas-pdv`, tokOp, { ...vendaPdv, total: 70 })).status, 400, 'total não confere com os itens');
-    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas-pdv`, tokOp, { ...vendaPdv, troco: 0 })).status, 400, 'pago passa do total');
-    assert.equal(
-      (await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas-pdv`, tokOp, { ...vendaPdv, pagamentos: [{ formaPagamentoId: credito, valor: 70 }] })).status,
-      400,
-      'troco só do dinheiro',
-    );
-    const gravada = await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas-pdv`, tokOp, vendaPdv);
+    assert.equal((await chamar('POST', urlVenda, tokOp, { ...vendaPdv, total: 50 })).status, 400, 'total não confere com os itens');
+    assert.equal((await chamar('POST', urlVenda, tokOp, { ...vendaPdv, troco: 0 })).status, 400, 'pago passa do total');
+    assert.equal((await chamar('POST', urlVenda, tokOp, { ...vendaPdv, pagamentos: [{ formaPagamentoId: credito, valor: 51 }] })).status, 400, 'troco só do dinheiro');
+    const semProduto = await chamar('POST', urlVenda, tokOp, { ...vendaPdv, id: crypto.randomUUID(), itens: [{ produtoId: crypto.randomUUID(), nome: 'X', quantidade: 1, valor: 41 }] });
+    assert.equal(semProduto.status, 409, 'produto que não existe');
+    assert.equal(await saldoDe(refri), 20, 'venda recusada não mexe no estoque');
+
+    const gravada = await chamar('POST', urlVenda, tokOp, vendaPdv);
     assert.equal(gravada.status, 201, JSON.stringify(gravada.corpo));
     assert.equal(gravada.corpo.numero, 1);
-    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas-pdv`, tokOp, vendaPdv)).status, 409, 'mesma venda duas vezes');
+    assert.equal(gravada.corpo.repetida, false);
+    // Estoque na mesma transação: refri 1 + 2 do combo; queijo 2 pizzas × 0,25; a resposta já traz os saldos
+    assert.equal(await saldoDe(refri), 17);
+    assert.equal(await saldoDe(queijo), 4.5);
+    assert.deepEqual(
+      (gravada.corpo.saldos as { id: string; estoque: number }[]).map((x) => [x.id, x.estoque]).sort(),
+      [
+        [refri, 17],
+        [queijo, 4.5],
+      ].sort(),
+    );
+    // Repetir a mesma venda (rede caiu antes da resposta): devolve a gravada, sem duplicar nem baixar de novo
+    const repetida = await chamar('POST', urlVenda, tokOp, vendaPdv);
+    assert.equal(repetida.status, 200);
+    assert.equal(repetida.corpo.repetida, true);
+    assert.equal(repetida.corpo.numero, 1);
+    assert.equal(await saldoDe(refri), 17, 'repetição não baixa o estoque de novo');
+
     const receitaPdv = await lancamento(gravada.corpo.receitaId);
-    assert.equal(receitaPdv.valor, 60, 'a conta a receber fica com o total (o troco sai do dinheiro)');
+    assert.equal(receitaPdv.valor, 41, 'a conta a receber fica com o total (o troco sai do dinheiro)');
     assert.deepEqual(
       receitaPdv.parcelas.map((p) => [p.valor, p.situacao]),
       [
-        [20, 'pago'],
+        [1, 'pago'],
         [13.34, 'pago'],
         [13.33, 'pago'],
         [13.33, 'pago'],
       ],
     );
     s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
-    assert.equal(s.resumo.gaveta, antesVenda.gaveta + 20, 'na gaveta só o que fica do dinheiro');
+    assert.equal(s.resumo.gaveta, antesVenda.gaveta + 1, 'na gaveta só o que fica do dinheiro');
     assert.equal(s.resumo.porGrupo.credito, antesVenda.porGrupo.credito + 40);
     const listaPdv = await chamar('GET', '/caixa/vendas-pdv?limite=10', tokOp);
     assert.equal(listaPdv.corpo.total, 1);
-    assert.deepEqual((listaPdv.corpo.itens as { numero: number; total: number; pagamentos: unknown[] }[]).map((v) => [v.numero, v.total, v.pagamentos.length]), [[1, 60, 2]]);
+    assert.deepEqual((listaPdv.corpo.itens as { numero: number; total: number; pagamentos: unknown[] }[]).map((v) => [v.numero, v.total, v.pagamentos.length]), [[1, 41, 2]]);
+    assert.equal((await chamar('GET', `/caixa/vendas-pdv/${vendaPdv.id}`, tokOp)).corpo.numero, 1);
     assert.equal((await chamar('GET', '/caixa/vendas-pdv', tokB)).corpo.total, 0, 'outra empresa não vê');
-    // Excluir (caixa aberto): saem os recebimentos e a conta a receber
-    assert.equal((await chamar('DELETE', `/caixa/vendas-pdv/${vendaPdv.id}`, tokOp)).status, 200);
+
+    // Simultâneas: 8 vendas do mesmo produto ao mesmo tempo + a mesma venda enviada 2 vezes ao mesmo tempo
+    const vendaRefri = () => ({ id: crypto.randomUUID(), itens: [{ produtoId: refri, nome: 'REFRI PDV', quantidade: 1, valor: 10 }], total: 10, pagamentos: [{ formaPagamentoId: pixId, nome: 'Pix', valor: 10 }] });
+    const lote = Array.from({ length: 8 }, vendaRefri);
+    const dupla = vendaRefri();
+    const respostas = await Promise.all([...lote, dupla, dupla].map((v) => chamar('POST', urlVenda, tokOp, v)));
+    assert.ok(respostas.every((r) => r.status === 201 || r.status === 200), JSON.stringify(respostas.map((r) => r.status)));
+    assert.deepEqual(respostas.slice(-2).map((r) => r.status).sort(), [200, 201], 'a mesma venda 2 vezes: grava uma, a outra recebe a gravada');
+    const numeros = new Set(respostas.map((r) => r.corpo.numero as number));
+    assert.equal(numeros.size, 9, 'números únicos, sem repetir');
+    assert.equal(await saldoDe(refri), 17 - 9, 'cada venda baixou uma vez (nenhuma baixa perdida)');
+
+    // Excluir (caixa aberto): devolve ao estoque exatamente o que saiu, tira os recebimentos e a conta a receber
+    for (const v of [...lote, dupla]) assert.equal((await chamar('DELETE', `/caixa/vendas-pdv/${v.id}`, tokOp)).status, 200);
+    const excluida = await chamar('DELETE', `/caixa/vendas-pdv/${vendaPdv.id}`, tokOp);
+    assert.equal(excluida.status, 200, JSON.stringify(excluida.corpo));
+    assert.equal(await saldoDe(refri), 20);
+    assert.equal(await saldoDe(queijo), 5);
     assert.equal((await chamar('GET', `/lancamentos/${gravada.corpo.receitaId}`, tokA)).status, 404);
+    assert.equal((await chamar('DELETE', `/caixa/vendas-pdv/${vendaPdv.id}`, tokOp)).status, 404);
     s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
     assert.equal(s.resumo.gaveta, antesVenda.gaveta);
     assert.equal(s.resumo.porGrupo.credito, antesVenda.porGrupo.credito);
+    assert.equal(s.resumo.porGrupo.pix, antesVenda.porGrupo.pix);
     assert.equal((await chamar('GET', '/caixa/vendas-pdv', tokOp)).corpo.total, 0);
 
     // Comprovante da venda por e-mail: valida o endereço e monta o resumo com a empresa
@@ -1881,6 +1946,14 @@ try {
     assert.equal((fechada.corpo as Sessao).sistema, 70);
     assert.equal((fechada.corpo as Sessao).conferido, 65);
     assert.equal((await receber('OS 4', [pg('01', 10)])).status, 409);
+    const vendaFechado = await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas-pdv`, tokOp, {
+      id: crypto.randomUUID(),
+      itens: [{ produtoId: refri, nome: 'REFRI PDV', quantidade: 1, valor: 10 }],
+      total: 10,
+      pagamentos: [{ formaPagamentoId: formaDe('17'), valor: 10 }],
+    });
+    assert.equal(vendaFechado.status, 409, 'caixa fechado não vende');
+    assert.equal(await saldoDe(refri), 20, 'nem baixa estoque');
     assert.equal((await caixas())[0].valorGaveta, 65);
     // Reabrir: só administrador; volta aberta sem o fechamento; fecha de novo para seguir
     assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/reabrir`, tokOp)).status, 403, 'operador não reabre');

@@ -1,5 +1,6 @@
 import { Router, type Request } from 'express';
 import { naoAutenticado } from '../../../core/erros.js';
+import { contextoDireto } from '../../../db/contexto.js';
 import { noTenant, repetirSeConcorrencia, validar, zUuid } from '../../../core/http.js';
 import {
   abrirCaixa,
@@ -38,6 +39,12 @@ const usuario = (req: Request): UsuarioCaixa => {
   return { id: u.id, perfil: u.perfil };
 };
 const sessaoDaUrl = (req: Request) => validar(zUuid, req.params.id);
+/** Contexto para as chamadas diretas ao banco (uma ida: venda e exclusão do PDV) */
+const contextoDaRequisicao = (req: Request) => {
+  const u = req.usuario;
+  if (!u || u.escopo !== 'tenant') throw naoAutenticado();
+  return contextoDireto(u.tenantId, u.id);
+};
 
 // GET /api/caixa → caixas com a situação (aberto/fechado), gaveta e se o usuário pode operá-lo
 caixaRotas.get('/', async (req, res) => {
@@ -108,7 +115,8 @@ caixaRotas.post('/sessoes/:id/vendas-pdv', async (req, res) => {
   const d = validar(zVendaPdv, req.body);
   conferirVendaPdv(d);
   const u = usuario(req);
-  const venda = await repetirSeConcorrencia(() => noTenant(req, (trx) => registrarVendaPdv(trx, id, d, u)));
+  // Uma ida ao banco (o comando é a transação); repete sozinha em deadlock/espera de trava
+  const venda = await repetirSeConcorrencia(() => registrarVendaPdv(contextoDaRequisicao(req), id, d, u));
   res.status(venda.repetida ? 200 : 201).json(venda);
 });
 
@@ -129,7 +137,7 @@ caixaRotas.get('/vendas-pdv', async (req, res) => {
 caixaRotas.delete('/vendas-pdv/:id', async (req, res) => {
   const id = validar(zUuid, req.params.id);
   const u = usuario(req);
-  res.json(await repetirSeConcorrencia(() => noTenant(req, (trx) => excluirVendaPdv(trx, id, u))));
+  res.json(await repetirSeConcorrencia(() => excluirVendaPdv(contextoDaRequisicao(req), id, u)));
 });
 
 // POST /api/caixa/vendas/email { para, venda } — comprovante da venda do PDV por e-mail (tela "Venda concluída")

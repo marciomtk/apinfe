@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
-import type { Trx } from '../../../db/contexto.js';
+import { comandoDireto, comTenant, type ContextoDireto, type Trx } from '../../../db/contexto.js';
 import { naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
 import { zPaginacao, zTexto, zUuid } from '../../../core/http.js';
 import type { UsuarioCaixa } from './caixa.js';
@@ -96,14 +96,25 @@ const paraVenda = (l: Linha) => ({
 });
 const colunas = ['id', 'numero', 'sessaoId', 'clienteId', 'total', 'nfce', 'receitaId', 'criadoEm', 'dados'] as const;
 
+/** A função de entrada (api_*) ainda não existe no banco: migração 0089 pendente */
+const funcaoInexistente = (e: unknown) => (e as { code?: string }).code === '42883' && /api_(registrar|excluir)_venda_pdv/.test(String((e as Error).message));
+
 /**
- * Grava a venda (função do banco). Devolve a venda, os saldos novos dos produtos que saíram do estoque
- * (a tela atualiza sem outra consulta) e `repetida` quando o id já estava gravado.
+ * Grava a venda em UMA ida ao banco (api_registrar_venda_pdv: o comando é a transação). Devolve a venda, os
+ * saldos novos dos produtos que saíram do estoque (a tela atualiza sem outra consulta) e `repetida` quando o id
+ * já estava gravado.
  */
-export async function registrarVendaPdv(trx: Trx, sessaoId: string, d: VendaEntrada, u: UsuarioCaixa) {
-  const entrada = { ...d, sessaoId, administrador: u.perfil === 'administrador' };
-  const { rows } = await sql<{ r: Linha & { saldos: Saldo[]; repetida: boolean } }>`select registrar_venda_pdv(${JSON.stringify(entrada)}::jsonb) as r`.execute(trx);
-  const r = rows[0].r;
+export async function registrarVendaPdv(ctx: ContextoDireto, sessaoId: string, d: VendaEntrada, u: UsuarioCaixa) {
+  const entrada = JSON.stringify({ ...d, sessaoId, administrador: u.perfil === 'administrador' });
+  type R = { r: Linha & { saldos: Saldo[]; repetida: boolean } };
+  let r: R['r'];
+  try {
+    r = (await comandoDireto(sql<R>`select api_registrar_venda_pdv(${ctx.tenantId}::uuid, ${ctx.usuarioId}::uuid, ${ctx.role}, ${entrada}::jsonb) as r`)).rows[0].r;
+  } catch (e) {
+    // Banco ainda sem a 0089 (código novo antes da migração): mesma função da 0088, numa transação da API
+    if (!funcaoInexistente(e)) throw e;
+    r = await comTenant(ctx.tenantId, ctx.usuarioId ?? undefined, async (trx) => (await sql<R>`select registrar_venda_pdv(${entrada}::jsonb) as r`.execute(trx)).rows[0].r);
+  }
   return { ...paraVenda(r), saldos: r.saldos.map((s) => ({ ...s, estoque: n(s.estoque) })), repetida: r.repetida };
 }
 
@@ -138,8 +149,15 @@ export async function listarVendasPdv(trx: Trx, f: z.infer<typeof zFiltroVendasP
  * Exclui a venda (função do banco, atômica): devolve ao estoque exatamente o que saiu, tira os recebimentos do
  * caixa e a conta a receber. Só com o caixa da venda aberto e sem NFC-e emitida.
  */
-export async function excluirVendaPdv(trx: Trx, id: string, u: UsuarioCaixa) {
-  const { rows } = await sql<{ r: { excluida: boolean; saldos: Saldo[] } }>`select excluir_venda_pdv(${id}::uuid, ${u.perfil === 'administrador'}) as r`.execute(trx);
-  const r = rows[0].r;
+export async function excluirVendaPdv(ctx: ContextoDireto, id: string, u: UsuarioCaixa) {
+  const admin = u.perfil === 'administrador';
+  type R = { r: { excluida: boolean; saldos: Saldo[] } };
+  let r: R['r'];
+  try {
+    r = (await comandoDireto(sql<R>`select api_excluir_venda_pdv(${ctx.tenantId}::uuid, ${ctx.usuarioId}::uuid, ${ctx.role}, ${id}::uuid, ${admin}) as r`)).rows[0].r;
+  } catch (e) {
+    if (!funcaoInexistente(e)) throw e;
+    r = await comTenant(ctx.tenantId, ctx.usuarioId ?? undefined, async (trx) => (await sql<R>`select excluir_venda_pdv(${id}::uuid, ${admin}) as r`.execute(trx)).rows[0].r);
+  }
   return { excluida: r.excluida, saldos: r.saldos.map((s) => ({ ...s, estoque: n(s.estoque) })) };
 }

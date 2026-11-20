@@ -1,4 +1,4 @@
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type QueryResult, type RawBuilder } from 'kysely';
 import { env } from '../config/env.js';
 import { db } from './conexao.js';
 import type { Banco } from './esquema.js';
@@ -73,6 +73,32 @@ async function abrir<T>(config: { tenantId?: string; usuarioId?: string; platafo
     return executar(abertura, fn, !!config.leitura).catch((e2) => {
       throw e2 instanceof FalhaNaAbertura ? e2.causa : e2;
     });
+  }
+}
+
+/** Contexto da requisição para as funções de entrada do banco (api_*), que o aplicam antes de tocar nas tabelas */
+export interface ContextoDireto {
+  tenantId: string;
+  usuarioId: string | null;
+  /** Role do RLS ('' = o próprio usuário do banco, já sujeito ao RLS) */
+  role: string;
+}
+export function contextoDireto(tenantId: string, usuarioId?: string): ContextoDireto {
+  return { tenantId: idSeguro(tenantId), usuarioId: usuarioId ? idSeguro(usuarioId) : null, role: roleApp ?? '' };
+}
+
+/**
+ * Um comando só, fora de BEGIN/COMMIT: o próprio comando é a transação (grava tudo ou nada) — UMA ida ao banco,
+ * para as operações quentes (venda do PDV). Chame funções de entrada api_* (recebem o ContextoDireto).
+ * Conexão parada que caiu é repetida uma vez: use só com operações idempotentes.
+ */
+export async function comandoDireto<R>(consulta: RawBuilder<R>): Promise<QueryResult<R>> {
+  try {
+    return await consulta.execute(db);
+  } catch (e) {
+    if (!erroDeConexao(e)) throw e;
+    console.warn(`Conexão do pool estava morta (${descreverErro(e)}); repetindo o comando numa nova.`);
+    return consulta.execute(db);
   }
 }
 

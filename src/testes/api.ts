@@ -1850,6 +1850,9 @@ try {
     assert.equal((await chamar('POST', urlVenda, tokOp, { ...vendaPdv, total: 50 })).status, 400, 'total não confere com os itens');
     assert.equal((await chamar('POST', urlVenda, tokOp, { ...vendaPdv, troco: 0 })).status, 400, 'pago passa do total');
     assert.equal((await chamar('POST', urlVenda, tokOp, { ...vendaPdv, pagamentos: [{ formaPagamentoId: credito, valor: 51 }] })).status, 400, 'troco só do dinheiro');
+    const formaDeB = ((await chamar('GET', '/formas-pagamento', tokB)).corpo as { id: string }[])[0].id;
+    const comFormaDeB = await chamar('POST', urlVenda, tokOp, { ...vendaPdv, id: crypto.randomUUID(), pagamentos: [{ formaPagamentoId: formaDeB, valor: 41 }], troco: 0 });
+    assert.equal(comFormaDeB.status, 400, 'forma de outra empresa: o RLS vale na chamada direta (uma ida ao banco)');
     const semProduto = await chamar('POST', urlVenda, tokOp, { ...vendaPdv, id: crypto.randomUUID(), itens: [{ produtoId: crypto.randomUUID(), nome: 'X', quantidade: 1, valor: 41 }] });
     assert.equal(semProduto.status, 409, 'produto que não existe');
     assert.equal(await saldoDe(refri), 20, 'venda recusada não mexe no estoque');

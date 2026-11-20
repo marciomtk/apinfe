@@ -28,7 +28,7 @@ import {
   zVenda,
 } from './caixa.js';
 import { enviarComprovante, zComprovanteEmail } from './comprovante.js';
-import { conferirVendaPdv, excluirVendaPdv, listarVendasPdv, obterVendaPdv, registrarVendaPdv, zFiltroVendasPdv, zVendaPdv } from './vendasPdv.js';
+import { alterarVendaPdv, conferirVendaPdv, excluirVendaPdv, listarVendasPdv, obterVendaPdv, registrarVendaPdv, zFiltroVendasPdv, zVendaPdv } from './vendasPdv.js';
 
 /** /api/caixa — frente de caixa: caixas, abertura/fechamento, suprimento, sangria, vendas e faturamento */
 export const caixaRotas = Router();
@@ -131,6 +131,16 @@ caixaRotas.get('/vendas-pdv', async (req, res) => {
   usuario(req);
   const f = validar(zFiltroVendasPdv, req.query);
   res.json(await noTenant(req, (trx) => listarVendasPdv(trx, f)));
+});
+
+// PUT /api/caixa/vendas-pdv/:id — altera a venda (mesmo corpo da gravação; mesmo id e número), numa transação só:
+// estoque pela diferença, parcelas e recebimentos do caixa refeitos. NFC-e não emitida e caixa da venda aberto
+caixaRotas.put('/vendas-pdv/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  const d = validar(zVendaPdv, { ...req.body, id });
+  conferirVendaPdv(d);
+  const u = usuario(req);
+  res.json(await repetirSeConcorrencia(() => alterarVendaPdv(contextoDaRequisicao(req), id, d, u)));
 });
 
 // DELETE /api/caixa/vendas-pdv/:id — exclui a venda (NFC-e não emitida, caixa ainda aberto)

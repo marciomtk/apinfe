@@ -1909,11 +1909,68 @@ try {
     assert.equal(numeros.size, 9, 'números únicos, sem repetir');
     assert.equal(await saldoDe(refri), 17 - 9, 'cada venda baixou uma vez (nenhuma baixa perdida)');
 
+    // Alterar a venda (Editar em Últimos pedidos, 0090): mesmo id e número; o estoque recebe só a diferença do consumo
+    // e a conta a receber continua a mesma, com as parcelas e os recebimentos do caixa refeitos na data da venda
+    const urlAlterar = `/caixa/vendas-pdv/${vendaPdv.id}`;
+    const antesAlterar = ((await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao).resumo;
+    // Sai a pizza (o queijo volta) e o refri avulso vai a 3 (+2 refris): R$ 45 no Pix
+    const alteracao = {
+      ...vendaPdv,
+      itens: [
+        { produtoId: refri, nome: 'REFRI PDV', quantidade: 3, valor: 10 },
+        { produtoId: comboPdv, nome: 'COMBO PDV', quantidade: 1, valor: 15 },
+      ],
+      total: 45,
+      pagamentos: [{ formaPagamentoId: pixId, nome: 'Pix', valor: 45 }],
+      troco: 0,
+      observacao: 'Trocou as pizzas por refris',
+      responsavel: 'OUTRO OPERADOR',
+    };
+    assert.equal((await chamar('PUT', urlAlterar, tokOp, { ...alteracao, total: 50 })).status, 400, 'total que não confere');
+    assert.equal((await chamar('PUT', urlAlterar, tokB, alteracao)).status, 404, 'outra empresa não altera');
+    assert.equal((await chamar('PUT', `/caixa/vendas-pdv/${crypto.randomUUID()}`, tokOp, alteracao)).status, 404);
+    assert.equal(await saldoDe(refri), 8, 'alteração recusada não mexe no estoque');
+    const alterada = await chamar('PUT', urlAlterar, tokOp, alteracao);
+    assert.equal(alterada.status, 200, JSON.stringify(alterada.corpo));
+    assert.equal(alterada.corpo.numero, 1, 'mesmo número');
+    assert.equal(alterada.corpo.id, vendaPdv.id);
+    assert.equal(alterada.corpo.total, 45);
+    assert.equal(alterada.corpo.receitaId, gravada.corpo.receitaId, 'a mesma conta a receber');
+    assert.equal(alterada.corpo.observacao, 'Trocou as pizzas por refris');
+    assert.equal(alterada.corpo.responsavel, '', 'o responsável continua o da venda');
+    assert.equal(alterada.corpo.data, gravada.corpo.data, 'a data continua a da venda');
+    assert.equal(await saldoDe(refri), 6, 'refri: consumia 3 (1 + 2 do combo), passa a 5: baixa só mais 2');
+    assert.equal(await saldoDe(queijo), 5, 'a pizza saiu: o queijo dela volta');
+    assert.deepEqual(
+      (alterada.corpo.saldos as { id: string; estoque: number }[]).map((x) => [x.id, x.estoque]).sort(),
+      [
+        [refri, 6],
+        [queijo, 5],
+      ].sort(),
+    );
+    const receitaAlterada = await lancamento(gravada.corpo.receitaId);
+    assert.equal(receitaAlterada.valor, 45);
+    assert.deepEqual(receitaAlterada.parcelas.map((p) => [p.valor, p.situacao]), [[45, 'pago']], 'parcelas refeitas: só o Pix');
+    s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
+    assert.equal(s.resumo.gaveta, antesAlterar.gaveta - 1, 'sai o R$ 1 que ficou do dinheiro');
+    assert.equal(s.resumo.porGrupo.credito, antesAlterar.porGrupo.credito - 40, 'sai o crédito');
+    assert.equal(s.resumo.porGrupo.pix, antesAlterar.porGrupo.pix + 45, 'entra o Pix');
+    const movsVenda = (s.movimentos as unknown as { descricao: string; data: string; valor: number }[]).filter((m) => m.descricao === 'Venda PDV nº 000001');
+    assert.deepEqual(movsVenda.map((m) => m.valor), [45]);
+    assert.equal(new Date(movsVenda[0].data).getTime(), new Date(gravada.corpo.data).getTime(), 'o recebimento fica na hora da venda');
+    // Repetir a mesma alteração (rede caiu antes da resposta) chega ao mesmo resultado
+    const repetirAlteracao = await chamar('PUT', urlAlterar, tokOp, alteracao);
+    assert.equal(repetirAlteracao.status, 200);
+    assert.equal(await saldoDe(refri), 6, 'repetir não baixa de novo');
+    assert.equal((await lancamento(gravada.corpo.receitaId)).parcelas.length, 1);
+    s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
+    assert.equal(s.resumo.porGrupo.pix, antesAlterar.porGrupo.pix + 45, 'nem duplica o recebimento');
+
     // Excluir (caixa aberto): devolve ao estoque exatamente o que saiu, tira os recebimentos e a conta a receber
     for (const v of [...lote, dupla]) assert.equal((await chamar('DELETE', `/caixa/vendas-pdv/${v.id}`, tokOp)).status, 200);
     const excluida = await chamar('DELETE', `/caixa/vendas-pdv/${vendaPdv.id}`, tokOp);
     assert.equal(excluida.status, 200, JSON.stringify(excluida.corpo));
-    assert.equal(await saldoDe(refri), 20);
+    assert.equal(await saldoDe(refri), 20, 'a exclusão devolve o consumo da venda alterada');
     assert.equal(await saldoDe(queijo), 5);
     assert.equal((await chamar('GET', `/lancamentos/${gravada.corpo.receitaId}`, tokA)).status, 404);
     assert.equal((await chamar('DELETE', `/caixa/vendas-pdv/${vendaPdv.id}`, tokOp)).status, 404);

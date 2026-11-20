@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import { comandoDireto, comTenant, type ContextoDireto, type Trx } from '../../../db/contexto.js';
-import { naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
+import { conflito, naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
 import { zPaginacao, zTexto, zUuid } from '../../../core/http.js';
 import type { UsuarioCaixa } from './caixa.js';
 
@@ -96,8 +96,8 @@ const paraVenda = (l: Linha) => ({
 });
 const colunas = ['id', 'numero', 'sessaoId', 'clienteId', 'total', 'nfce', 'receitaId', 'criadoEm', 'dados'] as const;
 
-/** A função de entrada (api_*) ainda não existe no banco: migração 0089 pendente */
-const funcaoInexistente = (e: unknown) => (e as { code?: string }).code === '42883' && /api_(registrar|excluir)_venda_pdv/.test(String((e as Error).message));
+/** A função de entrada (api_*) ainda não existe no banco: migração pendente (0089: gravar/excluir; 0090: alterar) */
+const funcaoInexistente = (e: unknown) => (e as { code?: string }).code === '42883' && /api_(registrar|excluir|alterar)_venda_pdv/.test(String((e as Error).message));
 
 /**
  * Grava a venda em UMA ida ao banco (api_registrar_venda_pdv: o comando é a transação). Devolve a venda, os
@@ -116,6 +116,26 @@ export async function registrarVendaPdv(ctx: ContextoDireto, sessaoId: string, d
     r = await comTenant(ctx.tenantId, ctx.usuarioId ?? undefined, async (trx) => (await sql<R>`select registrar_venda_pdv(${entrada}::jsonb) as r`.execute(trx)).rows[0].r);
   }
   return { ...paraVenda(r), saldos: r.saldos.map((s) => ({ ...s, estoque: n(s.estoque) })), repetida: r.repetida };
+}
+
+/**
+ * Altera a venda (Editar em Últimos pedidos) em UMA ida ao banco (api_alterar_venda_pdv, migração 0090): mesmo id e
+ * número; o estoque recebe só a diferença do consumo e as parcelas/recebimentos do caixa são refeitos — tudo ou nada.
+ * Só com a NFC-e não emitida, o caixa da venda aberto e sem parcela a prazo recebida depois. Repetir a mesma
+ * alteração (rede caiu) chega ao mesmo resultado.
+ */
+export async function alterarVendaPdv(ctx: ContextoDireto, id: string, d: VendaEntrada, u: UsuarioCaixa) {
+  const entrada = JSON.stringify({ ...d, id, administrador: u.perfil === 'administrador' });
+  type R = { r: Linha & { saldos: Saldo[] } };
+  let r: R['r'];
+  try {
+    r = (await comandoDireto(sql<R>`select api_alterar_venda_pdv(${ctx.tenantId}::uuid, ${ctx.usuarioId}::uuid, ${ctx.role}, ${entrada}::jsonb) as r`)).rows[0].r;
+  } catch (e) {
+    // Código novo antes da migração 0090 no banco: não há caminho anterior para alterar
+    if (funcaoInexistente(e)) throw conflito('Alterar venda ainda não está disponível: falta aplicar a atualização do banco (migração 0090).');
+    throw e;
+  }
+  return { ...paraVenda(r), saldos: r.saldos.map((s) => ({ ...s, estoque: n(s.estoque) })) };
 }
 
 export async function obterVendaPdv(trx: Trx, id: string) {

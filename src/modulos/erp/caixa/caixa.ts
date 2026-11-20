@@ -645,14 +645,27 @@ async function contaDoPagamento(trx: Trx, forma: { meioNfe: string; contaFinance
  * Recebe pagamentos da OS no caixa aberto: cria a conta a receber no 1º recebimento ou acrescenta as
  * parcelas novas na que já existe (as pagas antes ficam como estão). À vista: baixa e recebimento no caixa.
  */
-export async function receber(trx: Trx, sessaoId: string, d: z.infer<typeof zReceber>, u: UsuarioCaixa) {
-  const sessao = await sessaoAberta(trx, sessaoId, u);
+/**
+ * `conferido`: quem chama já conferiu a sessão aberta, a categoria de receita e as formas (ex.: venda do PDV) —
+ * evita repetir as consultas (cada ida e volta ao banco conta no tempo da venda).
+ */
+export async function receber(
+  trx: Trx,
+  sessaoId: string,
+  d: z.infer<typeof zReceber>,
+  u: UsuarioCaixa,
+  conferido?: { sessao: { contaId: string }; dia: string; formas: { id: string; meioNfe: string; contaFinanceiraId: string | null }[] },
+) {
+  const sessao = conferido?.sessao ?? (await sessaoAberta(trx, sessaoId, u));
   const c = d.cabecalho;
-  const cat = await trx.selectFrom('categoriasFinanceiras').select(['tipo', 'paiId']).where('id', '=', c.categoriaId).executeTakeFirst();
-  if (!cat || cat.tipo !== 'receita' || !cat.paiId) throw requisicaoInvalida('Escolha uma categoria de receita', { categoriaId: 'Escolha da lista' });
-  const formaIds = [...new Set(d.pagamentos.map((p) => p.forma))];
-  const formas = await trx.selectFrom('formasPagamento').select(['id', 'meioNfe', 'contaFinanceiraId']).where('id', 'in', formaIds).execute();
-  if (formas.length !== formaIds.length) throw requisicaoInvalida('Forma de pagamento não encontrada', { formaPagamento: 'Escolha da lista' });
+  let formas = conferido?.formas;
+  if (!formas) {
+    const cat = await trx.selectFrom('categoriasFinanceiras').select(['tipo', 'paiId']).where('id', '=', c.categoriaId).executeTakeFirst();
+    if (!cat || cat.tipo !== 'receita' || !cat.paiId) throw requisicaoInvalida('Escolha uma categoria de receita', { categoriaId: 'Escolha da lista' });
+    const formaIds = [...new Set(d.pagamentos.map((p) => p.forma))];
+    formas = await trx.selectFrom('formasPagamento').select(['id', 'meioNfe', 'contaFinanceiraId']).where('id', 'in', formaIds).execute();
+    if (formas.length !== formaIds.length) throw requisicaoInvalida('Forma de pagamento não encontrada', { formaPagamento: 'Escolha da lista' });
+  }
 
   let lancamentoId = d.lancamentoId ?? null;
   if (lancamentoId) {
@@ -686,44 +699,61 @@ export async function receber(trx: Trx, sessaoId: string, d: z.infer<typeof zRec
     lancamentoId = r.id;
   }
 
-  const ultimo = await trx.selectFrom('lancamentoParcelas').select((eb) => eb.fn.max('numero').as('n')).where('lancamentoId', '=', lancamentoId).executeTakeFirst();
-  let numero = Number(ultimo?.n ?? 0);
+  // Conta a receber nova começa da parcela 1 (sem consultar)
+  let numero = 0;
+  if (d.lancamentoId) {
+    const ultimo = await trx.selectFrom('lancamentoParcelas').select((eb) => eb.fn.max('numero').as('n')).where('lancamentoId', '=', lancamentoId).executeTakeFirst();
+    numero = Number(ultimo?.n ?? 0);
+  }
   // Recebido agora = no dia do caixa (num caixa reaberto de outro dia, a data daquele caixa)
-  const diaRecebimento = await diaDoCaixa(trx, sessaoId);
+  const diaRecebimento = conferido?.dia ?? (await diaDoCaixa(trx, sessaoId));
+  // Conta onde cai cada forma recebida agora (a padrão é consultada uma vez só)
+  const contaDaForma = new Map<string, string>();
   for (const pg of d.pagamentos) {
+    if (!pg.aVista || contaDaForma.has(pg.forma)) continue;
+    contaDaForma.set(pg.forma, await contaDoPagamento(trx, formas.find((f) => f.id === pg.forma)!, sessao.contaId));
+  }
+
+  // Tudo em lote: as parcelas numa inserção, depois as baixas e os movimentos do caixa (uma ida ao banco cada)
+  const linhas = d.pagamentos.flatMap((pg) => {
     const forma = formas.find((f) => f.id === pg.forma)!;
-    const grupo = grupoDoMeio(forma.meioNfe);
-    const contaId = pg.aVista ? await contaDoPagamento(trx, forma, sessao.contaId) : null;
-    for (const x of pg.parcelas) {
-      numero++;
-      const { id: parcelaId } = await trx
-        .insertInto('lancamentoParcelas')
-        .values({ lancamentoId, numero, vencimento: x.vencimento, previsao: x.vencimento, valor: x.valor, formaPagamentoId: forma.id, contaId: null, descricao: null, anexos: '[]', perda: 0 })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      if (!pg.aVista) {
-        // A prazo: fica registrado no caixa que faturou (só informativo, fora do saldo)
-        await inserirMov(trx, { sessaoId, tipo: 'a_prazo', descricao: c.descricao, valor: x.valor, grupo, formaPagamentoId: forma.id, origem: d.origem, origemId: d.origemId, lancamentoId, parcelaNumero: numero });
-        continue;
-      }
-      // Recebido agora (à vista ou forma que gera quitado): baixa com a data de hoje, mesmo com vencimento futuro
-      await trx.insertInto('parcelaBaixas').values({ parcelaId, data: diaRecebimento, valor: x.valor, contaId: contaId!, formaPagamentoId: forma.id }).execute();
-      await inserirMov(trx, {
+    return pg.parcelas.map((x) => ({ pg, forma, grupo: grupoDoMeio(forma.meioNfe), valor: x.valor, vencimento: x.vencimento, numero: ++numero }));
+  });
+  const parcelas = await trx
+    .insertInto('lancamentoParcelas')
+    .values(linhas.map((l) => ({ lancamentoId: lancamentoId!, numero: l.numero, vencimento: l.vencimento, previsao: l.vencimento, valor: l.valor, formaPagamentoId: l.forma.id, contaId: null, descricao: null, anexos: '[]', perda: 0 })))
+    .returning(['id', 'numero'])
+    .execute();
+  const idDaParcela = new Map(parcelas.map((p) => [Number(p.numero), p.id]));
+  // Recebido agora (à vista ou forma que gera quitado): baixa com a data de hoje, mesmo com vencimento futuro
+  const pagas = linhas.filter((l) => l.pg.aVista);
+  if (pagas.length)
+    await trx
+      .insertInto('parcelaBaixas')
+      .values(pagas.map((l) => ({ parcelaId: idDaParcela.get(l.numero)!, data: diaRecebimento, valor: l.valor, contaId: contaDaForma.get(l.forma.id)!, formaPagamentoId: l.forma.id })))
+      .execute();
+  // No caixa: recebimento (entra no saldo) ou "a prazo" (só informativo, fora do saldo)
+  await trx
+    .insertInto('caixaMovimentos')
+    .values(
+      linhas.map((l) => ({
         sessaoId,
-        tipo: 'recebimento',
+        tipo: (l.pg.aVista ? 'recebimento' : 'a_prazo') as TipoMovCaixa,
         descricao: c.descricao,
-        valor: x.valor,
-        grupo,
-        formaPagamentoId: forma.id,
+        valor: l.valor,
+        grupo: l.grupo,
+        formaPagamentoId: l.forma.id,
         origem: d.origem,
         origemId: d.origemId,
         lancamentoId,
-        parcelaNumero: numero,
-      });
-    }
-  }
-  await recalcular(trx, lancamentoId);
-  return { lancamentoId, sessaoId };
+        parcelaNumero: l.numero,
+      })),
+    )
+    .execute();
+  // Conta a receber nova já nasce com o valor e o parcelamento certos; a que já existia é recalculada
+  if (d.lancamentoId) await recalcular(trx, lancamentoId!);
+  else if (linhas.length > 1) await trx.updateTable('lancamentos').set({ parcelamento: linhas.length }).where('id', '=', lancamentoId!).execute();
+  return { lancamentoId: lancamentoId!, sessaoId };
 }
 
 /**

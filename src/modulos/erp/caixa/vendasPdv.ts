@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import type { Trx } from '../../../db/contexto.js';
-import { proximoNumero } from '../../../db/contexto.js';
 import { conflito, naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
 import { zPaginacao, zTexto, zUuid } from '../../../core/http.js';
 import { grupoDoMeio, receber, sessaoAberta, type UsuarioCaixa } from './caixa.js';
@@ -107,21 +106,9 @@ function dividir(valor: number, partes: number) {
   return Array.from({ length: partes }, (_, i) => (base + (i === 0 ? centavos - base * partes : 0)) / 100);
 }
 
-async function categoriaFrenteDeCaixa(trx: Trx) {
-  const c = await trx
-    .selectFrom('categoriasPadrao as p')
-    .innerJoin('categoriasFinanceiras as c', 'c.id', 'p.categoriaId')
-    .select(['c.id', 'c.tipo', 'c.paiId'])
-    .where('p.operacao', '=', 'frente-de-caixa')
-    .executeTakeFirst();
-  if (!c || c.tipo !== 'receita' || !c.paiId) throw requisicaoInvalida('Defina a categoria de "Frente de caixa" em Financeiro → Categorias (categorias padrão)');
-  return c.id;
-}
-
 /** Grava a venda do PDV no caixa aberto: número, conta a receber com os pagamentos e a venda */
 export async function registrarVendaPdv(trx: Trx, sessaoId: string, d: VendaEntrada, u: UsuarioCaixa) {
   const sessao = await sessaoAberta(trx, sessaoId, u);
-  if (await trx.selectFrom('vendasPdv').select('id').where('id', '=', d.id).executeTakeFirst()) throw conflito('Esta venda já foi gravada.');
 
   // Conferências: itens − desconto + acréscimo = total; pagamentos − troco = total; troco só sai do dinheiro
   const subtotal = r2(d.itens.reduce((t, i) => t + i.valor * i.quantidade, 0));
@@ -130,15 +117,22 @@ export async function registrarVendaPdv(trx: Trx, sessaoId: string, d: VendaEntr
   if (Math.abs(r2(pago - d.troco) - d.total) > 0.009) throw requisicaoInvalida(pago < d.total ? `Falta pagar R$ ${(d.total - pago).toFixed(2).replace('.', ',')}.` : 'O valor pago passa do total da venda.');
 
   const formaIds = [...new Set(d.pagamentos.map((p) => p.formaPagamentoId))];
-  const formas = await trx.selectFrom('formasPagamento').select(['id', 'nome', 'meioNfe', 'geraQuitado', 'prazoDias', 'maxParcelas']).where('id', 'in', formaIds).execute();
+  const formas = await trx.selectFrom('formasPagamento').select(['id', 'nome', 'meioNfe', 'contaFinanceiraId', 'geraQuitado', 'prazoDias', 'maxParcelas']).where('id', 'in', formaIds).execute();
   if (formas.length !== formaIds.length) throw requisicaoInvalida('Forma de pagamento não encontrada', { formaPagamentoId: 'Escolha da lista' });
   const dinheiro = r2(d.pagamentos.filter((p) => grupoDoMeio(formas.find((f) => f.id === p.formaPagamentoId)!.meioNfe) === 'dinheiro').reduce((t, p) => t + p.valor, 0));
   if (d.troco > dinheiro + 0.009) throw requisicaoInvalida('Só o pagamento em dinheiro pode gerar troco.');
 
-  const categoriaId = await categoriaFrenteDeCaixa(trx);
-  const numero = await proximoNumero(trx, SEQUENCIA);
-  const dia = sql<string>`(now() at time zone 'America/Sao_Paulo')::date::text`;
-  const { hoje } = await trx.selectNoFrom(dia.as('hoje')).executeTakeFirstOrThrow();
+  // Categoria, número da venda, hoje e o dia do caixa numa ida só ao banco
+  const { categoriaId, numero, hoje, diaCaixa } = await trx
+    .selectNoFrom([
+      sql<string | null>`(select p.categoria_id from categorias_padrao p join categorias_financeiras c on c.id = p.categoria_id
+        where p.operacao = 'frente-de-caixa' and c.tipo = 'receita' and c.pai_id is not null)`.as('categoriaId'),
+      sql<string>`proximo_numero(app_tenant_id(), ${SEQUENCIA})`.as('numero'),
+      sql<string>`(now() at time zone 'America/Sao_Paulo')::date::text`.as('hoje'),
+      sql<string>`(select (aberta_em at time zone 'America/Sao_Paulo')::date::text from caixa_sessoes where id = ${sessaoId})`.as('diaCaixa'),
+    ])
+    .executeTakeFirstOrThrow();
+  if (!categoriaId) throw requisicaoInvalida('Defina a categoria de "Frente de caixa" em Financeiro → Categorias (categorias padrão)');
 
   // Pagamentos → parcelas da conta a receber (o troco sai do dinheiro)
   let troco = d.troco;
@@ -174,6 +168,7 @@ export async function registrarVendaPdv(trx: Trx, sessaoId: string, d: VendaEntr
       origemId: d.id,
     },
     u,
+    { sessao, dia: diaCaixa, formas },
   );
 
   const { id, ...resto } = d;
@@ -186,9 +181,14 @@ export async function registrarVendaPdv(trx: Trx, sessaoId: string, d: VendaEntr
   };
   const l = await trx
     .insertInto('vendasPdv')
-    .values({ id, numero, sessaoId, clienteId: d.clienteId ?? null, total: d.total, receitaId: lancamentoId, dados: JSON.stringify(dados) })
+    .values({ id, numero: Number(numero), sessaoId, clienteId: d.clienteId ?? null, total: d.total, receitaId: lancamentoId, dados: JSON.stringify(dados) })
     .returning(colunas)
-    .executeTakeFirstOrThrow();
+    .executeTakeFirstOrThrow()
+    .catch((e) => {
+      // Mesma venda enviada duas vezes (id repetido): a transação inteira é desfeita
+      if ((e as { code?: string }).code === '23505' && String((e as { constraint?: string }).constraint ?? '').startsWith('vendas_pdv_pkey')) throw conflito('Esta venda já foi gravada.');
+      throw e;
+    });
   return paraVenda(l as unknown as Linha);
 }
 

@@ -1469,7 +1469,8 @@ try {
     const adm = grupo('4.05');
     assert.equal(sub('Aluguel').paiId, grupo('4.07').id);
     const padrao = (await chamar('GET', '/categorias-financeiras/padrao', tokA)).corpo as { id: string; categoriaId: string }[];
-    assert.equal(padrao.length, 18, '13 operações + quebra e sobra de caixa + OS, contas recebidas e cardápio digital');
+    assert.equal(padrao.length, 19, '13 operações + quebra e sobra de caixa + OS, contas recebidas, cardápio digital e frente de caixa');
+    assert.equal(padrao.find((v) => v.id === 'frente-de-caixa')!.categoriaId, sub('Receitas de Vendas').id);
     assert.equal(padrao.find((v) => v.id === 'ordem-servico')!.categoriaId, sub('Receitas de Serviços').id);
     assert.equal(padrao.find((v) => v.id === 'contas-recebidas')!.categoriaId, sub('Receitas a Identificar').id);
     assert.equal(padrao.find((v) => v.id === 'cardapio-digital')!.categoriaId, sub('Receitas de Vendas').id);
@@ -1801,6 +1802,58 @@ try {
     const formaB = ((await chamar('GET', '/formas-pagamento', tokB)).corpo as { id: string }[])[0].id;
     assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas`, tokOp, { descricao: 'Venda 2', formaPagamentoId: formaB, valor: 10, origemId: 'x' })).status, 400, 'forma de outra empresa');
     assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas`, tokOp, { descricao: 'Venda 3', valor: 10, origemId: 'x' })).status, 400, 'sem forma nem grupo');
+
+    // Venda completa do PDV: número, conta a receber (origem pdv, categoria "Frente de caixa") e recebimentos.
+    // R$ 60 pagos com R$ 30 em dinheiro (troco de R$ 10: entram R$ 20) + R$ 40 no crédito em 3x (gera quitado)
+    const dinheiroId = formaDe('01');
+    const vendaPdv = {
+      id: crypto.randomUUID(),
+      itens: [{ produtoId: crypto.randomUUID(), nome: 'COCA LATA', quantidade: 2, valor: 30 }],
+      total: 60,
+      pagamentos: [
+        { formaPagamentoId: dinheiroId, nome: 'Dinheiro', valor: 30 },
+        { formaPagamentoId: credito, nome: 'Cartão de Crédito', valor: 40, parcelas: 3 },
+      ],
+      troco: 10,
+      cliente: 'CONSUMIDOR NÃO INFORMADO',
+    };
+    const antesVenda = s.resumo;
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas-pdv`, tokOp, { ...vendaPdv, total: 70 })).status, 400, 'total não confere com os itens');
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas-pdv`, tokOp, { ...vendaPdv, troco: 0 })).status, 400, 'pago passa do total');
+    assert.equal(
+      (await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas-pdv`, tokOp, { ...vendaPdv, pagamentos: [{ formaPagamentoId: credito, valor: 70 }] })).status,
+      400,
+      'troco só do dinheiro',
+    );
+    const gravada = await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas-pdv`, tokOp, vendaPdv);
+    assert.equal(gravada.status, 201, JSON.stringify(gravada.corpo));
+    assert.equal(gravada.corpo.numero, 1);
+    assert.equal((await chamar('POST', `/caixa/sessoes/${sessaoId}/vendas-pdv`, tokOp, vendaPdv)).status, 409, 'mesma venda duas vezes');
+    const receitaPdv = await lancamento(gravada.corpo.receitaId);
+    assert.equal(receitaPdv.valor, 60, 'a conta a receber fica com o total (o troco sai do dinheiro)');
+    assert.deepEqual(
+      receitaPdv.parcelas.map((p) => [p.valor, p.situacao]),
+      [
+        [20, 'pago'],
+        [13.34, 'pago'],
+        [13.33, 'pago'],
+        [13.33, 'pago'],
+      ],
+    );
+    s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
+    assert.equal(s.resumo.gaveta, antesVenda.gaveta + 20, 'na gaveta só o que fica do dinheiro');
+    assert.equal(s.resumo.porGrupo.credito, antesVenda.porGrupo.credito + 40);
+    const listaPdv = await chamar('GET', '/caixa/vendas-pdv?limite=10', tokOp);
+    assert.equal(listaPdv.corpo.total, 1);
+    assert.deepEqual((listaPdv.corpo.itens as { numero: number; total: number; pagamentos: unknown[] }[]).map((v) => [v.numero, v.total, v.pagamentos.length]), [[1, 60, 2]]);
+    assert.equal((await chamar('GET', '/caixa/vendas-pdv', tokB)).corpo.total, 0, 'outra empresa não vê');
+    // Excluir (caixa aberto): saem os recebimentos e a conta a receber
+    assert.equal((await chamar('DELETE', `/caixa/vendas-pdv/${vendaPdv.id}`, tokOp)).status, 200);
+    assert.equal((await chamar('GET', `/lancamentos/${gravada.corpo.receitaId}`, tokA)).status, 404);
+    s = (await chamar('GET', `/caixa/sessoes/${sessaoId}`, tokA)).corpo as Sessao;
+    assert.equal(s.resumo.gaveta, antesVenda.gaveta);
+    assert.equal(s.resumo.porGrupo.credito, antesVenda.porGrupo.credito);
+    assert.equal((await chamar('GET', '/caixa/vendas-pdv', tokOp)).corpo.total, 0);
 
     // Comprovante da venda por e-mail: valida o endereço e monta o resumo com a empresa
     const comprovante = {

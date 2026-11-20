@@ -102,7 +102,7 @@ export const zLancamento = z
     contaId: zRef,
     observacoes: zTexto(4000),
     anexos: zAnexos,
-    origem: z.enum(['manual', 'compra', 'ordem_servico', 'importacao', 'caixa']).default('manual'),
+    origem: z.enum(['manual', 'compra', 'ordem_servico', 'importacao', 'caixa', 'pdv']).default('manual'),
     parcelas: z.array(zParcela).min(1, 'Informe ao menos uma parcela').max(360),
   })
   .superRefine((d, ctx) => {

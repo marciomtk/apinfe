@@ -27,6 +27,7 @@ import {
   zVenda,
 } from './caixa.js';
 import { enviarComprovante, zComprovanteEmail } from './comprovante.js';
+import { excluirVendaPdv, listarVendasPdv, registrarVendaPdv, zFiltroVendasPdv, zVendaPdv } from './vendasPdv.js';
 
 /** /api/caixa — frente de caixa: caixas, abertura/fechamento, suprimento, sangria, vendas e faturamento */
 export const caixaRotas = Router();
@@ -98,6 +99,26 @@ caixaRotas.post('/sessoes/:id/vendas', async (req, res) => {
   const id = sessaoDaUrl(req);
   const d = validar(zVenda, req.body);
   res.status(201).json(await noTenant(req, (trx) => registrarVenda(trx, id, d, usuario(req))));
+});
+
+// POST /api/caixa/sessoes/:id/vendas-pdv — grava a venda do PDV: número, conta a receber e recebimentos no caixa
+caixaRotas.post('/sessoes/:id/vendas-pdv', async (req, res) => {
+  const id = sessaoDaUrl(req);
+  const d = validar(zVendaPdv, req.body);
+  res.status(201).json(await noTenant(req, (trx) => registrarVendaPdv(trx, id, d, usuario(req))));
+});
+
+// GET /api/caixa/vendas-pdv?pagina&limite&sessaoId&de&ate&busca → { itens, total, pagina, limite }
+caixaRotas.get('/vendas-pdv', async (req, res) => {
+  usuario(req);
+  const f = validar(zFiltroVendasPdv, req.query);
+  res.json(await noTenant(req, (trx) => listarVendasPdv(trx, f)));
+});
+
+// DELETE /api/caixa/vendas-pdv/:id — exclui a venda (NFC-e não emitida, caixa ainda aberto)
+caixaRotas.delete('/vendas-pdv/:id', async (req, res) => {
+  const id = validar(zUuid, req.params.id);
+  res.json(await noTenant(req, (trx) => excluirVendaPdv(trx, id, usuario(req))));
 });
 
 // POST /api/caixa/vendas/email { para, venda } — comprovante da venda do PDV por e-mail (tela "Venda concluída")

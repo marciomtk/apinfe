@@ -80,7 +80,7 @@ export const zReceber = z.object({
     )
     .min(1, 'Insira ao menos um pagamento')
     .max(50),
-  origem: z.enum(['ordem_servico']),
+  origem: z.enum(['ordem_servico', 'pdv']),
   origemId: zTexto(60),
 });
 export const zEstornar = z.object({
@@ -124,7 +124,7 @@ async function exigirOperador(trx: Trx, contaId: string, u: UsuarioCaixa) {
 }
 
 /** Sessão aberta (para operar): confere caixa e permissão */
-async function sessaoAberta(trx: Trx, sessaoId: string, u: UsuarioCaixa) {
+export async function sessaoAberta(trx: Trx, sessaoId: string, u: UsuarioCaixa) {
   const s = await trx.selectFrom('caixaSessoes').selectAll().where('id', '=', sessaoId).executeTakeFirst();
   if (!s) throw naoEncontrado('Abertura de caixa não encontrada');
   if (s.fechadaEm) throw conflito('Este caixa já foi fechado. Abra o caixa novamente para continuar.');
@@ -679,7 +679,7 @@ export async function receber(trx: Trx, sessaoId: string, d: z.infer<typeof zRec
         formaPagamentoId: d.pagamentos[0].forma,
         contaId: null,
         anexos: '[]',
-        origem: 'ordem_servico',
+        origem: d.origem,
       })
       .returning('id')
       .executeTakeFirstOrThrow();

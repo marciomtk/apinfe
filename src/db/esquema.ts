@@ -705,7 +705,7 @@ export interface LancamentosTabela extends ColunasTenant {
   contaId: string | null;
   observacoes: Generated<string>;
   anexos: ColumnType<unknown[], string | undefined, string>;
-  origem: Generated<'manual' | 'compra' | 'ordem_servico' | 'importacao' | 'caixa'>;
+  origem: Generated<'manual' | 'compra' | 'ordem_servico' | 'importacao' | 'caixa' | 'pdv'>;
 }
 
 export interface LancamentoRateiosTabela extends ColunasTenant {
@@ -805,6 +805,17 @@ export interface OrdensServicoTabela extends ColunasTenant {
   clienteId: string | null;
   dataInicio: Data;
   dataConclusao: Data | null;
+  receitaId: string | null;
+  dados: ColumnType<Record<string, unknown>, string, string>;
+}
+
+/** Venda da frente de caixa (PDV) — migração 0087 */
+export interface VendasPdvTabela extends ColunasTenant {
+  numero: number;
+  sessaoId: string;
+  clienteId: string | null;
+  total: ColumnType<string, number, number>;
+  nfce: Generated<'rascunho' | 'emitida' | 'cancelada'>;
   receitaId: string | null;
   dados: ColumnType<Record<string, unknown>, string, string>;
 }
@@ -1062,6 +1073,7 @@ export interface Banco {
   contaCaixaUsuarios: ContaCaixaUsuariosTabela;
   caixaSessoes: CaixaSessoesTabela;
   ordensServico: OrdensServicoTabela;
+  vendasPdv: VendasPdvTabela;
   orcamentosServico: OrcamentosServicoTabela;
   servicos: ServicosTabela;
   favoritosUsuario: FavoritosUsuarioTabela;

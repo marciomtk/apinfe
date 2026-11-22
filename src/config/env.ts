@@ -47,6 +47,8 @@ const esquema = z.object({
   CNPJA_CHAVE: z.string().default(''),
   /** Só para testes: troca o endereço da API da Cora (vazio = endereços oficiais) */
   CORA_URL: z.string().default(''),
+  /** Só para testes: troca o endereço da API de checkout da InfinitePay (vazio = https://api.checkout.infinitepay.io) */
+  INFINITEPAY_URL: z.string().default(''),
   /** Endereço da API do Gemini (só para testes; vazio = oficial) */
   GEMINI_URL: z.string().default(''),
   /** Só para testes: trocam os endereços do DuckDuckGo e do Bing na busca de imagens de produto */

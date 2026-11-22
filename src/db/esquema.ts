@@ -850,6 +850,16 @@ export interface ConfiguracaoNotasTabela extends ColunasTenant {
   nfceCscCifrado: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
+/** Integração instalada na Loja de aplicativos (uma linha por aplicativo da empresa) */
+export interface IntegracoesTabela extends ColunasTenant {
+  app: string;
+  ativo: Generated<boolean>;
+  /** jsonb: grave com JSON.stringify */
+  config: ColumnType<Record<string, unknown>, string | undefined, string>;
+  /** Credencial cifrada (core/cifra.ts); nunca volta para o navegador */
+  segredoCifrado: ColumnType<string | null, string | null | undefined, string | null>;
+}
+
 /** Configurações da frente de caixa (PDV): uma linha por empresa */
 export interface ConfiguracaoPdvTabela extends ColunasTenant {
   permitirAlterarValor: Generated<boolean>;
@@ -1081,6 +1091,7 @@ export interface Banco {
   favoritosUsuario: FavoritosUsuarioTabela;
   configuracaoNotas: ConfiguracaoNotasTabela;
   configuracaoPdv: ConfiguracaoPdvTabela;
+  integracoes: IntegracoesTabela;
   compras: ComprasTabela;
   agendamentosRelatorio: AgendamentosRelatorioTabela;
   agendamentosRelatorioEnvios: AgendamentosRelatorioEnviosTabela;

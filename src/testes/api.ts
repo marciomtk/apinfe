@@ -3338,6 +3338,106 @@ try {
     Object.assign(env, r2Original);
   }
 
+  await passo('integrações: InfinitePay (só o administrador; chave cifrada que não volta; link de teste na API simulada)', async () => {
+    // InfinitePay simulada: guarda o que chegou e responde como a documentação descreve
+    const { createServer: criarHttp } = await import('node:http');
+    const pedidos: { caminho: string; chave: string | undefined; corpo: Record<string, unknown> }[] = [];
+    const infinite = criarHttp((req, res) => {
+      let texto = '';
+      req.on('data', (p) => (texto += p));
+      req.on('end', () => {
+        const corpo = JSON.parse(texto || '{}') as Record<string, unknown>;
+        const chave = req.headers['x-api-key'] as string | undefined;
+        pedidos.push({ caminho: req.url ?? '', chave, corpo });
+        const responder = (status: number, c: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(c));
+        if (corpo.handle === 'desligada') return responder(400, { error: 'external_checkout_not_enabled' });
+        if (chave === 'inchk_de_outra_conta') return responder(403, { message: 'forbidden' });
+        responder(200, { url: `https://checkout.infinitepay.io/${String(corpo.handle)}?lenc=teste` });
+      });
+    }).listen(0);
+    await new Promise((r) => infinite.once('listening', r));
+    const urlOriginal = env.INFINITEPAY_URL;
+    env.INFINITEPAY_URL = `http://127.0.0.1:${(infinite.address() as AddressInfo).port}`;
+    try {
+      assert.deepEqual((await chamar('GET', '/integracoes', tokA)).corpo, [], 'nada instalado');
+      assert.equal((await chamar('GET', '/integracoes/infinitepay', tokA)).corpo.instalada, false);
+
+      // Só o administrador configura (os demais só veem): usuário comum na empresa B (a A já está no limite do plano)
+      const perfilB = (await chamar('POST', '/usuarios/perfis', tokB, { nome: 'Caixa B', permissoes: ['vendas.vendas'] })).corpo;
+      const criadoB = await chamar('POST', '/usuarios', tokB, { nome: 'Caixa B', usuario: 'caixa.b', email: 'caixa@b.com', perfilAcessoId: perfilB.id });
+      assert.equal(criadoB.status, 201, JSON.stringify(criadoB.corpo));
+      const tokComum = (await chamar('POST', '/auth/login', undefined, { usuario: 'caixa.b', senha: senhaDoUltimoEmail() })).corpo.token as string;
+      assert.equal((await chamar('PUT', '/integracoes/infinitepay', tokComum, { handle: 'minhaloja' })).status, 403, 'usuário comum não configura');
+      assert.equal((await chamar('POST', '/integracoes/infinitepay/testar', tokComum, { handle: 'minhaloja' })).status, 403, 'nem testa');
+      assert.equal((await chamar('GET', '/integracoes/infinitepay', tokComum)).status, 200, 'mas vê');
+
+      // Validações: InfiniteTag sem espaços, opções do link só com a chave, a chave começa com inchk_
+      assert.equal((await chamar('PUT', '/integracoes/infinitepay', tokA, { handle: 'minha loja' })).status, 400);
+      const semChave = await chamar('PUT', '/integracoes/infinitepay', tokA, { handle: 'minhaloja', parcelasSemJuros: 3, descontoPix: 5 });
+      assert.equal(semChave.status, 400);
+      assert.deepEqual(Object.keys(semChave.corpo.campos).sort(), ['descontoPix', 'parcelasSemJuros']);
+      assert.equal((await chamar('PUT', '/integracoes/infinitepay', tokA, { handle: 'minhaloja', chave: 'abc123' })).status, 400, 'chave sem inchk_');
+
+      // Instala com a chave: ela é gravada cifrada e não volta (só o final)
+      const opcoes = { parcelasSemJuros: 3, descontoPix: 5, validadeMinutos: 30, pagamentoUnico: true, redirectUrl: 'https://loja.com/obrigado' };
+      const salva = await chamar('PUT', '/integracoes/infinitepay', tokA, { handle: '$minhaloja', chave: 'inchk_segredo_1234', ...opcoes });
+      assert.equal(salva.status, 200, JSON.stringify(salva.corpo));
+      assert.equal(salva.corpo.handle, 'minhaloja', 'o $ sai');
+      assert.equal(salva.corpo.chaveConfigurada, true);
+      assert.equal(salva.corpo.chaveFinal, '1234');
+      assert.ok(!JSON.stringify(salva.corpo).includes('inchk_segredo'), 'a chave não volta');
+      const { comPlataforma } = await import('../db/contexto.js');
+      const { sql } = await import('kysely');
+      const gravado = await comPlataforma(undefined, async (trx) => (await sql<{ s: string }>`select segredo_cifrado as s from integracoes where app = 'infinitepay'`.execute(trx)).rows);
+      assert.ok(gravado.length === 1 && gravado[0].s.startsWith('v1:') && !gravado[0].s.includes('inchk_'), 'cifrada no banco');
+      assert.deepEqual((await chamar('GET', '/integracoes', tokA)).corpo, [{ app: 'infinitepay', ativo: true }]);
+      assert.deepEqual((await chamar('GET', '/integracoes', tokB)).corpo, [], 'outra empresa não vê');
+      assert.equal((await chamar('GET', '/integracoes/infinitepay', tokB)).corpo.instalada, false);
+
+      // Link de teste: R$ 1,00 com a InfiniteTag, a chave salva no cabeçalho e as opções (vale 1 hora, um pagamento só)
+      const teste = await chamar('POST', '/integracoes/infinitepay/testar', tokA, { handle: 'minhaloja', ...opcoes });
+      assert.equal(teste.status, 200, JSON.stringify(teste.corpo));
+      assert.deepEqual(teste.corpo, { url: 'https://checkout.infinitepay.io/minhaloja?lenc=teste', expira: true });
+      const enviado = pedidos.at(-1)!;
+      assert.equal(enviado.caminho, '/links');
+      assert.equal(enviado.chave, 'inchk_segredo_1234', 'usa a chave salva');
+      assert.equal(enviado.corpo.handle, 'minhaloja');
+      assert.deepEqual(enviado.corpo.items, [{ description: 'Teste de integração - Rinocode ERP', price: 100, quantity: 1 }]);
+      assert.equal(enviado.corpo.redirect_url, 'https://loja.com/obrigado');
+      const op = enviado.corpo.options as { assured_installments: number; discounts: { pix: number }; valid_until: string; single_payment: boolean };
+      assert.equal(op.assured_installments, 3);
+      assert.deepEqual(op.discounts, { pix: 5 });
+      assert.equal(op.single_payment, true);
+      const minutos = (Date.parse(op.valid_until) - Date.now()) / 60_000;
+      assert.ok(minutos > 55 && minutos <= 60, `link de teste vale 1 hora (${minutos})`);
+
+      // Erros da InfinitePay em português
+      const desligada = await chamar('POST', '/integracoes/infinitepay/testar', tokA, { handle: 'desligada' });
+      assert.equal(desligada.status, 422);
+      assert.match(desligada.corpo.erro, /Habilitar checkout integrado/);
+      const outraConta = await chamar('POST', '/integracoes/infinitepay/testar', tokA, { handle: 'minhaloja', chave: 'inchk_de_outra_conta' });
+      assert.equal(outraConta.status, 422);
+      assert.match(outraConta.corpo.erro, /contas diferentes/);
+
+      // Sem a chave (e desligada): as opções saem do link
+      const semChaveSalva = await chamar('PUT', '/integracoes/infinitepay', tokA, { handle: 'minhaloja', removerChave: true, ativo: false });
+      assert.equal(semChaveSalva.status, 200, JSON.stringify(semChaveSalva.corpo));
+      assert.equal(semChaveSalva.corpo.chaveConfigurada, false);
+      assert.equal(semChaveSalva.corpo.ativo, false);
+      assert.equal((await chamar('POST', '/integracoes/infinitepay/testar', tokA, { handle: 'minhaloja' })).status, 200);
+      assert.equal(pedidos.at(-1)!.chave, undefined);
+      assert.equal(pedidos.at(-1)!.corpo.options, undefined);
+
+      // Remover a integração
+      assert.equal((await chamar('DELETE', '/integracoes/infinitepay', tokA)).status, 204);
+      assert.equal((await chamar('GET', '/integracoes/infinitepay', tokA)).corpo.instalada, false);
+      assert.deepEqual((await chamar('GET', '/integracoes', tokA)).corpo, []);
+    } finally {
+      infinite.close();
+      env.INFINITEPAY_URL = urlOriginal;
+    }
+  });
+
   await passo('logs são imutáveis (a aplicação não altera nem exclui)', async () => {
     const { comPlataforma } = await import('../db/contexto.js');
     const { sql } = await import('kysely');

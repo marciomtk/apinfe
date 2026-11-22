@@ -287,7 +287,9 @@ export const zIdsConsulta = z.object({
 export async function buscarProdutosPdv(trx: Trx, f: z.infer<typeof zBuscaPdv>) {
   if (!f.busca) return { itens: [], componentes: [] };
   const like = `%${f.busca.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
-  const exato = sql<boolean>`(ean = ${f.busca} or codigo::text = ${f.busca} or exists (select 1 from estoque_produto_grade g where g.produto_id = estoque_produtos.id and g.ativo and g.ean = ${f.busca}))`;
+  // Só números (até 15, cabe no bigint): o código vale sem os zeros à esquerda (000500 = 500, como aparece no PDV)
+  const codigo = /^\d{1,15}$/.test(f.busca) ? f.busca.replace(/^0+(?=\d)/, '') : null;
+  const exato = sql<boolean>`(ean = ${f.busca} or ${codigo === null ? sql`false` : sql`codigo = ${codigo}::bigint`} or exists (select 1 from estoque_produto_grade g where g.produto_id = estoque_produtos.id and g.ativo and g.ean = ${f.busca}))`;
   const linhas = await trx
     .selectFrom('estoqueProdutos')
     .select(COLUNAS)

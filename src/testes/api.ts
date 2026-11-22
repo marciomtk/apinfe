@@ -970,6 +970,8 @@ try {
     assert.ok((pdvKit.componentes.find((x) => x.id === pai.id) as P & { grade: unknown[] }).grade.length > 0, 'componente com variação traz a grade');
     const pdvCodigo = (await chamar('GET', `/produtos/pdv?busca=${combo.corpo.codigo}`, tokA)).corpo as Pdv;
     assert.equal(pdvCodigo.itens[0].id, combo.corpo.id, 'código exato primeiro');
+    const pdvZeros = (await chamar('GET', `/produtos/pdv?busca=00${combo.corpo.codigo}`, tokA)).corpo as Pdv;
+    assert.equal(pdvZeros.itens[0]?.id, combo.corpo.id, 'código com zeros à esquerda (como aparece no PDV)');
     assert.deepEqual((await chamar('GET', '/produtos/pdv?busca=', tokA)).corpo, { itens: [], componentes: [] });
     assert.deepEqual(((await chamar('GET', '/produtos/pdv?busca=combo', tokB)).corpo as Pdv).itens, [], 'outra empresa não vê');
     const porIds = (await chamar('GET', `/produtos?ids=${coca.id},${combo.corpo.id}`, tokA)).corpo as P[];

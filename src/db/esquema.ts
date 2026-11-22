@@ -860,6 +860,20 @@ export interface IntegracoesTabela extends ColunasTenant {
   segredoCifrado: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
+/** Cobrança Pix com QR Code gerada num provedor (frente de caixa) */
+export interface CobrancasPixTabela extends ColunasTenant {
+  provedor: string;
+  idExterno: ColumnType<string | null, string | null | undefined, string | null>;
+  referencia: ColumnType<string | null, string | null | undefined, string | null>;
+  /** numeric chega como string */
+  valor: ColumnType<string, number | string, number | string>;
+  descricao: ColumnType<string | null, string | null | undefined, string | null>;
+  situacao: ColumnType<'pendente' | 'pago' | 'cancelado' | 'expirado' | 'recusado' | 'devolvido', string | undefined, string>;
+  copiaCola: ColumnType<string | null, string | null | undefined, string | null>;
+  expiraEm: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  pagoEm: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+}
+
 /** Configurações da frente de caixa (PDV): uma linha por empresa */
 export interface ConfiguracaoPdvTabela extends ColunasTenant {
   permitirAlterarValor: Generated<boolean>;
@@ -1092,6 +1106,7 @@ export interface Banco {
   configuracaoNotas: ConfiguracaoNotasTabela;
   configuracaoPdv: ConfiguracaoPdvTabela;
   integracoes: IntegracoesTabela;
+  cobrancasPix: CobrancasPixTabela;
   compras: ComprasTabela;
   agendamentosRelatorio: AgendamentosRelatorioTabela;
   agendamentosRelatorioEnvios: AgendamentosRelatorioEnviosTabela;

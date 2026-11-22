@@ -3438,6 +3438,126 @@ try {
     }
   });
 
+  await passo('Pix com QR Code (Mercado Pago): token conferido na conta; cobrança com idempotência; pago, cancelado e expirado na consulta', async () => {
+    // Mercado Pago simulado: /users/me, POST /v1/payments (idempotente pela chave), GET e PUT /v1/payments/:id
+    const { createServer: criarHttp } = await import('node:http');
+    type PagMp = { id: number; status: string; status_detail: string; date_approved: string | null; date_of_expiration: string };
+    const pagamentos = new Map<number, PagMp>();
+    const porChave = new Map<string, number>();
+    const recebidos: { metodo: string; caminho: string; chave?: string; corpo: Record<string, unknown> }[] = [];
+    let proximo = 1000;
+    const mp = criarHttp((req, res) => {
+      let texto = '';
+      req.on('data', (p) => (texto += p));
+      req.on('end', () => {
+        const corpo = texto ? (JSON.parse(texto) as Record<string, unknown>) : {};
+        recebidos.push({ metodo: req.method ?? '', caminho: req.url ?? '', chave: req.headers['x-idempotency-key'] as string | undefined, corpo });
+        const responder = (status: number, c: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(c));
+        if (req.headers.authorization !== 'Bearer APP_USR-token-valido-123456') return responder(401, { message: 'invalid access token', error: 'unauthorized', status: 401 });
+        if (req.method === 'GET' && req.url === '/users/me') return responder(200, { id: 777, nickname: 'LOJATESTE', email: 'loja@mp.com', site_id: 'MLB' });
+        const json = (p: PagMp) => ({
+          ...p,
+          point_of_interaction: { type: 'PIX', transaction_data: { qr_code: `00020126360014br.gov.bcb.pix0114teste${p.id}5204000053039865802BR6304ABCD`, qr_code_base64: 'iVBORw0KGgo=', ticket_url: 'https://mp/ticket' } },
+        });
+        if (req.method === 'POST' && req.url === '/v1/payments') {
+          const chave = req.headers['x-idempotency-key'] as string | undefined;
+          if (!chave) return responder(400, { message: 'X-Idempotency-Key required' });
+          const existente = porChave.get(chave);
+          if (existente) return responder(201, json(pagamentos.get(existente)!));
+          const p: PagMp = { id: proximo++, status: 'pending', status_detail: 'pending_waiting_transfer', date_approved: null, date_of_expiration: String(corpo.date_of_expiration) };
+          pagamentos.set(p.id, p);
+          porChave.set(chave, p.id);
+          return responder(201, json(p));
+        }
+        const m = /^\/v1\/payments\/(\d+)$/.exec(req.url ?? '');
+        const p = m ? pagamentos.get(Number(m[1])) : undefined;
+        if (!p) return responder(404, { message: 'Payment not found' });
+        if (req.method === 'GET') return responder(200, json(p));
+        if (req.method === 'PUT') {
+          if (p.status !== 'pending') return responder(400, { message: 'The action requested is not valid for the current payment state', cause: [{ code: 2018 }] });
+          p.status = 'cancelled';
+          p.status_detail = 'by_collector';
+          return responder(200, json(p));
+        }
+        responder(405, {});
+      });
+    }).listen(0);
+    await new Promise((r) => mp.once('listening', r));
+    const urlOriginal = env.MERCADOPAGO_URL;
+    env.MERCADOPAGO_URL = `http://127.0.0.1:${(mp.address() as AddressInfo).port}`;
+    try {
+      const venda = '6f1c7c1e-1111-4a2b-9c3d-123456789abc';
+      const semMp = await chamar('POST', '/pix/cobrancas', tokA, { valor: 10 });
+      assert.equal(semMp.status, 409);
+      assert.match(semMp.corpo.erro, /instale e ative o Mercado Pago/);
+
+      // Configuração: o token é conferido na conta; e-mail do pagador obrigatório; validade mínima de 30 minutos
+      const formas = (await chamar('GET', '/formas-pagamento', tokA)).corpo as { id: string; meioNfe: string }[];
+      const pix = formas.find((f) => f.meioNfe === '17');
+      assert.ok(pix, 'a empresa tem a forma Pix');
+      const base = { emailPagador: 'caixa@loja.com', formaPagamentoId: pix!.id };
+      assert.equal((await chamar('PUT', '/integracoes/mercadopago', tokA, { token: 'APP_USR-token-valido-123456', formaPagamentoId: pix!.id })).status, 400, 'sem e-mail do pagador');
+      const semForma = await chamar('PUT', '/integracoes/mercadopago', tokA, { token: 'APP_USR-token-valido-123456', emailPagador: 'caixa@loja.com' });
+      assert.equal(semForma.status, 400, 'sem a forma de pagamento da frente de caixa');
+      assert.ok(semForma.corpo.campos.formaPagamentoId);
+      assert.equal((await chamar('PUT', '/integracoes/mercadopago', tokA, { ...base, token: 'abc' })).status, 400, 'token sem APP_USR-');
+      assert.equal((await chamar('PUT', '/integracoes/mercadopago', tokA, { ...base, token: 'APP_USR-token-valido-123456', validadeMinutos: 10 })).status, 400, 'menos de 30 minutos');
+      const tokenRuim = await chamar('PUT', '/integracoes/mercadopago', tokA, { ...base, token: 'APP_USR-token-errado-123456' });
+      assert.equal(tokenRuim.status, 422);
+      assert.match(tokenRuim.corpo.erro, /recusou o Access Token/);
+      const salva = await chamar('PUT', '/integracoes/mercadopago', tokA, { token: 'APP_USR-token-valido-123456', emailPagador: 'Caixa@Loja.com', formaPagamentoId: pix!.id, validadeMinutos: 30 });
+      assert.equal(salva.status, 200, JSON.stringify(salva.corpo));
+      assert.deepEqual(salva.corpo.conta, { id: '777', apelido: 'LOJATESTE', email: 'loja@mp.com', teste: false });
+      assert.equal(salva.corpo.tokenFinal, '3456');
+      assert.equal(salva.corpo.emailPagador, 'caixa@loja.com');
+      assert.ok(!JSON.stringify(salva.corpo).includes('token-valido'), 'o token não volta');
+      assert.equal((await chamar('POST', '/integracoes/mercadopago/testar', tokA, {})).corpo.conta.apelido, 'LOJATESTE', 'testa com o token salvo');
+      assert.equal((await chamar('GET', '/integracoes/mercadopago', tokA)).corpo.formaPagamentoId, pix!.id, 'o PDV lê a forma que gera o QR');
+
+      // Cobrança: gravada antes; vai ao Mercado Pago com a chave de idempotência = id dela
+      const cob = await chamar('POST', '/pix/cobrancas', tokA, { valor: 25.5, referencia: venda, documento: '529.982.247-25' });
+      assert.equal(cob.status, 201, JSON.stringify(cob.corpo));
+      assert.equal(cob.corpo.situacao, 'pendente');
+      assert.equal(cob.corpo.valor, 25.5);
+      assert.match(cob.corpo.copiaCola, /^000201/);
+      const minutos = (Date.parse(cob.corpo.expiraEm) - Date.now()) / 60_000;
+      assert.ok(minutos > 28 && minutos <= 30.5, `vale 30 minutos (${minutos})`);
+      const criado = recebidos.find((r) => r.metodo === 'POST' && r.caminho === '/v1/payments')!;
+      assert.equal(criado.chave, cob.corpo.id, 'idempotência = id da cobrança');
+      assert.equal(criado.corpo.transaction_amount, 25.5);
+      assert.equal(criado.corpo.payment_method_id, 'pix');
+      assert.equal(criado.corpo.external_reference, venda);
+      assert.deepEqual(criado.corpo.payer, { email: 'caixa@loja.com', identification: { type: 'CPF', number: '52998224725' } });
+      assert.match(String(criado.corpo.date_of_expiration), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}-03:00$/);
+
+      // Consulta: pendente → pago (com a data); cancelar depois de pago não cancela
+      assert.equal((await chamar('GET', `/pix/cobrancas/${cob.corpo.id}`, tokA)).corpo.situacao, 'pendente');
+      const p1 = [...pagamentos.values()].at(-1)!;
+      Object.assign(p1, { status: 'approved', status_detail: 'accredited', date_approved: '2026-11-22T15:00:00.000-03:00' });
+      const paga = await chamar('GET', `/pix/cobrancas/${cob.corpo.id}`, tokA);
+      assert.equal(paga.corpo.situacao, 'pago');
+      assert.equal(paga.corpo.pagoEm, '2026-11-22T18:00:00.000Z');
+      assert.equal((await chamar('POST', `/pix/cobrancas/${cob.corpo.id}/cancelar`, tokA)).corpo.situacao, 'pago', 'paga não cancela');
+
+      // Cancelar uma pendente; vencida no Mercado Pago fica expirada
+      const outra = await chamar('POST', '/pix/cobrancas', tokA, { valor: 7 });
+      assert.equal((await chamar('POST', `/pix/cobrancas/${outra.corpo.id}/cancelar`, tokA)).corpo.situacao, 'cancelado');
+      assert.ok(recebidos.some((r) => r.metodo === 'PUT' && r.corpo.status === 'cancelled'), 'cancelou no Mercado Pago');
+      const terceira = await chamar('POST', '/pix/cobrancas', tokA, { valor: 3 });
+      Object.assign([...pagamentos.values()].at(-1)!, { status: 'cancelled', status_detail: 'expired' });
+      assert.equal((await chamar('GET', `/pix/cobrancas/${terceira.corpo.id}`, tokA)).corpo.situacao, 'expirado');
+
+      // Outra empresa não vê; desligada, não gera
+      assert.equal((await chamar('GET', `/pix/cobrancas/${cob.corpo.id}`, tokB)).status, 404);
+      assert.equal((await chamar('PUT', '/integracoes/mercadopago', tokA, { ...base, ativo: false })).status, 200);
+      assert.equal((await chamar('POST', '/pix/cobrancas', tokA, { valor: 5 })).status, 409, 'desligada');
+      assert.equal((await chamar('DELETE', '/integracoes/mercadopago', tokA)).status, 204);
+    } finally {
+      mp.close();
+      env.MERCADOPAGO_URL = urlOriginal;
+    }
+  });
+
   await passo('logs são imutáveis (a aplicação não altera nem exclui)', async () => {
     const { comPlataforma } = await import('../db/contexto.js');
     const { sql } = await import('kysely');

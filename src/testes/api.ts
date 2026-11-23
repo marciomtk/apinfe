@@ -1378,6 +1378,15 @@ try {
       'empresa nova: só Dinheiro, Pix e cartões no cardápio digital',
     );
     assert.equal((dinheiro as Forma & { maxParcelas: number }).maxParcelas, 1, 'Dinheiro só à vista');
+    // Débito, vales etc. só à vista; crédito parcela (até 12x)
+    const parcelasDe = (lista: Forma[], nome: string) => (lista.find((f) => f.nome === nome) as Forma & { maxParcelas: number }).maxParcelas;
+    assert.equal(parcelasDe(fs1, 'Cartão de Débito'), 1, 'empresa nova: débito só à vista');
+    assert.equal(parcelasDe(fs1, 'Vale Refeição'), 1, 'empresa nova: vale só à vista');
+    assert.equal(parcelasDe(fs1, 'Cartão de Crédito'), 12, 'empresa nova: crédito em até 12x');
+    const debito = fs1.find((f) => f.nome === 'Cartão de Débito')!;
+    const debitoParcelado = await chamar('PUT', `/formas-pagamento/${debito.id}`, tokA, { nome: 'Cartão de Débito', meioNfe: '04', maxParcelas: 6 });
+    assert.equal(debitoParcelado.status, 200, JSON.stringify(debitoParcelado.corpo));
+    assert.equal(parcelasDe(await formas(), 'Cartão de Débito'), 1, 'débito grava 1 parcela mesmo pedindo 6');
     assert.equal(dinheiro.meioNfe, '01');
     assert.equal(dinheiro.contaEfetivaNome, 'Caixa Diário');
     const pix = fs1.find((f) => f.nome === 'Pix')!;

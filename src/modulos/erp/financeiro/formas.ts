@@ -54,13 +54,20 @@ export const zForma = z.object({
   autoNfce: z.boolean().optional(),
 });
 
-/** Só as regras informadas (as ausentes ficam como estão / com o padrão do banco) */
+/**
+ * Meios que só aceitam à vista: 01 Dinheiro, 04 Cartão de Débito, 10–13 vales, 17/20 Pix, 19 fidelidade/cashback/crédito
+ * virtual e 90 Sem pagamento. Neles o máximo de parcelas é sempre 1 (o cadastro não deixa parcelar o débito).
+ */
+export const MEIOS_SO_A_VISTA = new Set(['01', '04', '10', '11', '12', '13', '17', '19', '20', '90']);
+
+/** Só as regras informadas (as ausentes ficam como estão / com o padrão do banco); meio só à vista grava 1 parcela */
 const regras = (d: FormaEntrada) =>
-  Object.fromEntries(
-    (['prazoDias', 'maxParcelas', 'taxaAdministrativa', 'geraQuitado', 'ocultarVenda', 'permitePos', 'ocultarCardapio', 'autoNfce'] as const)
+  Object.fromEntries([
+    ...(['prazoDias', 'maxParcelas', 'taxaAdministrativa', 'geraQuitado', 'ocultarVenda', 'permitePos', 'ocultarCardapio', 'autoNfce'] as const)
       .filter((k) => d[k] !== undefined)
       .map((k) => [k, k === 'taxaAdministrativa' ? String(d[k]) : d[k]]),
-  );
+    ...(MEIOS_SO_A_VISTA.has(d.meioNfe) ? [['maxParcelas', 1]] : []),
+  ]);
 
 type FormaEntrada = z.infer<typeof zForma>;
 

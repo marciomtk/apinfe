@@ -24,6 +24,15 @@ const zValor = z.coerce
   .transform((v) => Math.round(v * 100) / 100);
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const n = (v: string | number | null | undefined) => Number(v ?? 0);
+/**
+ * Preço unitário do item: até 3 casas. A etiqueta de balança com o preço na barra lança a quantidade (3 casas) e o
+ * preço = total da etiqueta ÷ quantidade, para o total do item bater com a etiqueta (2,661 kg × R$ 49,895 = R$ 132,77).
+ */
+const zValorUnitario = z.coerce
+  .number()
+  .min(0, 'Valor inválido')
+  .max(1e11)
+  .transform((v) => Math.round(v * 1000) / 1000);
 
 const zComponente = z.object({ produtoId: zUuid, gradeId: zUuid.nullish(), quantidade: z.coerce.number().positive() });
 
@@ -37,7 +46,7 @@ export const zVendaPdv = z.object({
         gradeId: zUuid.nullish(),
         nome: z.string().trim().min(1).max(300),
         quantidade: z.coerce.number().positive().max(9_999_999),
-        valor: zValor,
+        valor: zValorUnitario,
         /** Composição do kit mostrada na venda (o estoque usa a do cadastro) */
         kit: z.array(zComponente).max(200).optional(),
       }),

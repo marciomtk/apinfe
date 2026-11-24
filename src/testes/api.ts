@@ -1988,6 +1988,16 @@ try {
     assert.equal(numeros.size, 9, 'números únicos, sem repetir');
     assert.equal(await saldoDe(refri), 17 - 9, 'cada venda baixou uma vez (nenhuma baixa perdida)');
 
+    // Etiqueta de balança com o preço na barra: quantidade e preço unitário com 3 casas, para o total do item bater com
+    // a etiqueta (2,661 kg × R$ 49,895 = R$ 132,77). Produto sem controle de estoque: não mexe nos saldos conferidos aqui
+    const alcatra = (await chamar('POST', '/produtos', tokA, { nome: 'ALCATRA BALANCA', valor: 49.9, controlaEstoque: false })).corpo as { id: string };
+    const vendaBalanca = { id: crypto.randomUUID(), itens: [{ produtoId: alcatra.id, nome: 'ALCATRA BALANCA', quantidade: 2.661, valor: 49.894775 }], total: 132.77, pagamentos: [{ formaPagamentoId: pixId, nome: 'Pix', valor: 132.77 }] };
+    const vb = await chamar('POST', urlVenda, tokOp, vendaBalanca);
+    assert.equal(vb.status, 201, JSON.stringify(vb.corpo));
+    const itemBalanca = (vb.corpo.itens as { quantidade: number; valor: number }[])[0];
+    assert.deepEqual([itemBalanca.quantidade, itemBalanca.valor, vb.corpo.total], [2.661, 49.895, 132.77], 'preço unitário com 3 casas');
+    assert.equal((await chamar('DELETE', `/caixa/vendas-pdv/${vendaBalanca.id}`, tokOp)).status, 200);
+
     // Alterar a venda (Editar em Últimos pedidos, 0090): mesmo id e número; o estoque recebe só a diferença do consumo
     // e a conta a receber continua a mesma, com as parcelas e os recebimentos do caixa refeitos na data da venda
     const urlAlterar = `/caixa/vendas-pdv/${vendaPdv.id}`;

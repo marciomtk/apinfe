@@ -182,6 +182,8 @@ export function modeloRelatoriosAgendados({ titulo, mensagem, relatorios, empres
 }
 
 const brl = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Preço unitário: 2 casas, ou 3 quando tem (etiqueta de balança com o preço na barra) */
+const brlUnitario = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
 const qtd = (n: number) => n.toLocaleString('pt-BR', { maximumFractionDigits: 3 });
 
 /** Comprovante da venda do PDV (não fiscal): itens, totais, formas de pagamento e troco */
@@ -207,7 +209,7 @@ export function modeloComprovanteVenda(v: {
   const itens = v.itens
     .map(
       (i) => `<tr>
-        <td style="${td} border-bottom:1px solid #eef0f3;"><span style="color:#1a1d22;">${escapar(i.nome)}</span><br /><span style="font-size:12px; color:#8a919e;">${qtd(i.quantidade)} × R$ ${brl(i.valor)}</span></td>
+        <td style="${td} border-bottom:1px solid #eef0f3;"><span style="color:#1a1d22;">${escapar(i.nome)}</span><br /><span style="font-size:12px; color:#8a919e;">${qtd(i.quantidade)} × R$ ${brlUnitario(i.valor)}</span></td>
         <td style="${td} border-bottom:1px solid #eef0f3; text-align:right; white-space:nowrap;">R$ ${brl(i.quantidade * i.valor)}</td>
       </tr>`,
     )

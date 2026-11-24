@@ -476,7 +476,7 @@ async function dadosBalanca(trx: Trx, id: string | null, d: DadosProduto) {
 
 /**
  * Produto de uma etiqueta de balança: pelo código de balança ('codigo-balanca') ou pelo código do produto ('codigo'),
- * conforme a configuração da etiqueta. Só produto ativo; null se não achar.
+ * conforme a configuração da etiqueta. Só produto simples e ativo (o que vai para a balança); null se não achar.
  */
 export const zEtiquetaProduto = z.object({ campo: z.enum(['codigo-balanca', 'codigo']), codigo: z.coerce.number().int().min(1).max(99_999_999) });
 export async function produtoDaEtiqueta(trx: Trx, f: z.infer<typeof zEtiquetaProduto>) {
@@ -485,6 +485,7 @@ export async function produtoDaEtiqueta(trx: Trx, f: z.infer<typeof zEtiquetaPro
     .selectFrom('estoqueProdutos')
     .select('id')
     .where('ativo', '=', true)
+    .where(sql<string>`formato::text`, '=', 'simples')
     .$if(f.campo === 'codigo-balanca', (q) => q.where('codigoBalanca', '=', f.codigo))
     .$if(f.campo === 'codigo', (q) => q.where('codigo', '=', String(f.codigo)))
     .executeTakeFirst();

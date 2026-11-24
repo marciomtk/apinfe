@@ -1262,6 +1262,46 @@ try {
     assert.equal((await chamar('POST', '/produtos', tokA, { nome: 'PICANHA KG', codigoBalanca: 15 })).status, 201, 'código liberado volta a poder ser usado');
   });
 
+  await passo('ERP: periféricos — etiqueta da balança (posições validadas; produto pela etiqueta) e balanças (várias, nome único, isoladas por empresa)', async () => {
+    const padrao = await chamar('GET', '/perifericos/etiqueta-balanca', tokA);
+    assert.equal(padrao.status, 200, JSON.stringify(padrao.corpo));
+    assert.deepEqual(padrao.corpo, { prefixo: '2', conteudo: 'preco', campo: 'codigo-balanca', posicaoCodigo: 2, tamanhoCodigo: 6, posicaoValor: 8, tamanhoValor: 5, configurada: false });
+    const exemploPreco = { prefixo: '2', conteudo: 'preco', campo: 'codigo-balanca', posicaoCodigo: 2, tamanhoCodigo: 4, posicaoValor: 9, tamanhoValor: 4 };
+    const salvo = await chamar('PUT', '/perifericos/etiqueta-balanca', tokA, exemploPreco);
+    assert.equal(salvo.status, 200, JSON.stringify(salvo.corpo));
+    assert.deepEqual(salvo.corpo, { ...exemploPreco, configurada: true });
+    const sobrepoe = await chamar('PUT', '/perifericos/etiqueta-balanca', tokA, { ...exemploPreco, posicaoValor: 4 });
+    assert.equal(sobrepoe.status, 400);
+    assert.ok(sobrepoe.corpo.campos.posicaoValor, 'valor em cima do código');
+    assert.ok((await chamar('PUT', '/perifericos/etiqueta-balanca', tokA, { ...exemploPreco, posicaoValor: 10, tamanhoValor: 4 })).corpo.campos.tamanhoValor, 'passa da posição 12');
+    assert.ok((await chamar('PUT', '/perifericos/etiqueta-balanca', tokA, { ...exemploPreco, posicaoCodigo: 1 })).corpo.campos.posicaoCodigo, 'em cima do início (2)');
+    assert.equal((await chamar('GET', '/perifericos/etiqueta-balanca', tokB)).corpo.configurada, false, 'B continua no padrão');
+
+    // Produto da etiqueta: pelo código de balança ou pelo código do produto
+    const pelaBalanca = await chamar('GET', '/produtos/balanca/etiqueta?campo=codigo-balanca&codigo=15', tokA);
+    assert.equal(pelaBalanca.corpo?.nome, 'PICANHA KG', JSON.stringify(pelaBalanca.corpo));
+    const peloCodigo = await chamar('GET', `/produtos/balanca/etiqueta?campo=codigo&codigo=${pelaBalanca.corpo.codigo}`, tokA);
+    assert.equal(peloCodigo.corpo?.id, pelaBalanca.corpo.id);
+    assert.equal((await chamar('GET', '/produtos/balanca/etiqueta?campo=codigo-balanca&codigo=9999', tokA)).corpo, null, 'sem produto: null');
+
+    // Balanças
+    const toledo = await chamar('POST', '/perifericos/balancas', tokA, { nome: 'Balança do açougue', modelo: 'toledo-mgv', diretorioArquivos: 'C:\\MGV7\\ARQUIVOS', diretorioSoftware: 'C:\\MGV7' });
+    assert.equal(toledo.status, 201, JSON.stringify(toledo.corpo));
+    const filizola = await chamar('POST', '/perifericos/balancas', tokA, { nome: 'Balança da padaria', modelo: 'filizola' });
+    assert.equal(filizola.status, 201);
+    assert.equal((await chamar('POST', '/perifericos/balancas', tokA, { nome: 'BALANÇA DO AÇOUGUE', modelo: 'urano' })).status, 409, 'nome repetido');
+    assert.equal((await chamar('POST', '/perifericos/balancas', tokA, { nome: 'X', modelo: 'inexistente' })).status, 400, 'modelo fora da lista');
+    const ed = await chamar('PUT', `/perifericos/balancas/${filizola.corpo.id}`, tokA, { nome: 'Balança da padaria', modelo: 'urano', ativo: false });
+    assert.deepEqual([ed.status, ed.corpo.modelo, ed.corpo.ativo], [200, 'urano', false]);
+    const lista = (await chamar('GET', '/perifericos/balancas', tokA)).corpo as { nome: string; diretorioSoftware: string }[];
+    assert.deepEqual(lista.map((b) => b.nome), ['Balança do açougue', 'Balança da padaria']);
+    assert.equal(lista[0].diretorioSoftware, 'C:\\MGV7');
+    assert.deepEqual((await chamar('GET', '/perifericos/balancas', tokB)).corpo, [], 'B não vê as balanças de A');
+    assert.equal((await chamar('DELETE', `/perifericos/balancas/${toledo.corpo.id}`, tokB)).status, 404, 'B não exclui');
+    assert.equal((await chamar('DELETE', `/perifericos/balancas/${toledo.corpo.id}`, tokA)).status, 204);
+    assert.equal(((await chamar('GET', '/perifericos/balancas', tokA)).corpo as unknown[]).length, 1);
+  });
+
   await passo('ERP: vínculo do produto com o fornecedor (código na nota + conversão); o cadastro do produto não apaga', async () => {
     const p = await chamar('POST', '/produtos', tokA, { nome: 'COCA COLA LATA 350ML', conversaoAtiva: true, conversoes: [{ id: 'cx12', unidadeCompra: 'Caixa (CX)', fator: 12 }] });
     assert.equal(p.status, 201, JSON.stringify(p.corpo));

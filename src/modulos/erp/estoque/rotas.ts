@@ -6,7 +6,7 @@ import { excluirVariacao, listarVariacoes, paginarVariacoes, salvarVariacao, zFi
 import { excluirModelo, listarModelos, salvarModelo, zModeloEtiqueta } from './etiquetas.js';
 import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zImportar, zMovimentacao } from './movimentacoes.js';
 import { importarProdutos, zImportarProdutos } from './importarProdutos.js';
-import { atualizarParcial, atualizarPrecos, atualizarSaldos, buscarProdutosPdv, definirAtivo, excluirProdutos, listarProdutos, listarProdutosPagina, proximoCodigoBalanca, salvarProduto, zFiltroProdutos, zPrecos, zProduto, zProdutoParcial, zBuscaPdv, zIdsConsulta, zSaldos } from './produtos.js';
+import { atualizarParcial, atualizarPrecos, atualizarSaldos, buscarProdutosPdv, definirAtivo, excluirProdutos, listarProdutos, listarProdutosPagina, produtoDaEtiqueta, proximoCodigoBalanca, zEtiquetaProduto, salvarProduto, zFiltroProdutos, zPrecos, zProduto, zProdutoParcial, zBuscaPdv, zIdsConsulta, zSaldos } from './produtos.js';
 
 const zIds = z.object({ ids: z.array(zUuid).min(1, 'Informe os produtos').max(1000) });
 
@@ -153,6 +153,12 @@ produtosRotas.get('/', async (req, res) => {
 produtosRotas.get('/pdv', async (req, res) => {
   const f = validar(zBuscaPdv, req.query);
   res.json(await noTenant(req, (trx) => buscarProdutosPdv(trx, f)));
+});
+
+// GET /api/produtos/balanca/etiqueta?campo=codigo-balanca|codigo&codigo=15 → o produto (ativo) da etiqueta, ou null
+produtosRotas.get('/balanca/etiqueta', async (req, res) => {
+  const f = validar(zEtiquetaProduto, req.query);
+  res.json(await noTenant(req, (trx) => produtoDaEtiqueta(trx, f)));
 });
 
 // GET /api/produtos/balanca/proximo-codigo → { codigo }: o maior código de balança da empresa + 1

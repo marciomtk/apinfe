@@ -474,6 +474,23 @@ async function dadosBalanca(trx: Trx, id: string | null, d: DadosProduto) {
   };
 }
 
+/**
+ * Produto de uma etiqueta de balança: pelo código de balança ('codigo-balanca') ou pelo código do produto ('codigo'),
+ * conforme a configuração da etiqueta. Só produto ativo; null se não achar.
+ */
+export const zEtiquetaProduto = z.object({ campo: z.enum(['codigo-balanca', 'codigo']), codigo: z.coerce.number().int().min(1).max(99_999_999) });
+export async function produtoDaEtiqueta(trx: Trx, f: z.infer<typeof zEtiquetaProduto>) {
+  if (f.campo === 'codigo-balanca' && !(await temBalanca(trx))) return null;
+  const linha = await trx
+    .selectFrom('estoqueProdutos')
+    .select('id')
+    .where('ativo', '=', true)
+    .$if(f.campo === 'codigo-balanca', (q) => q.where('codigoBalanca', '=', f.codigo))
+    .$if(f.campo === 'codigo', (q) => q.where('codigo', '=', String(f.codigo)))
+    .executeTakeFirst();
+  return linha ? obter(trx, linha.id) : null;
+}
+
 /** Próximo código de balança da empresa: o maior já usado + 1 (1 se nenhum produto tem) */
 export async function proximoCodigoBalanca(trx: Trx) {
   if (!(await temBalanca(trx))) throw conflito('A balança ainda não está disponível: falta aplicar a migração 0094 no banco.');

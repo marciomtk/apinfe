@@ -860,6 +860,26 @@ export interface IntegracoesTabela extends ColunasTenant {
   segredoCifrado: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
+/** Etiqueta da balança (0095): como ler o EAN-13 da etiqueta (posições a partir de 1; o 13º é o verificador) */
+export interface ConfiguracaoEtiquetaBalancaTabela extends ColunasTenant {
+  prefixo: Generated<string>;
+  conteudo: Generated<'preco' | 'peso'>;
+  campo: Generated<'codigo-balanca' | 'codigo'>;
+  posicaoCodigo: Generated<number>;
+  tamanhoCodigo: Generated<number>;
+  posicaoValor: Generated<number>;
+  tamanhoValor: Generated<number>;
+}
+
+/** Balanças da empresa (0095): modelo e as pastas dos arquivos e do software da balança */
+export interface BalancasTabela extends ColunasTenant {
+  nome: string;
+  modelo: string;
+  diretorioArquivos: Generated<string>;
+  diretorioSoftware: Generated<string>;
+  ativo: Generated<boolean>;
+}
+
 /** Cobrança Pix com QR Code gerada num provedor (frente de caixa) */
 export interface CobrancasPixTabela extends ColunasTenant {
   provedor: string;
@@ -1111,6 +1131,8 @@ export interface Banco {
   configuracaoNotas: ConfiguracaoNotasTabela;
   configuracaoPdv: ConfiguracaoPdvTabela;
   integracoes: IntegracoesTabela;
+  configuracaoEtiquetaBalanca: ConfiguracaoEtiquetaBalancaTabela;
+  balancas: BalancasTabela;
   cobrancasPix: CobrancasPixTabela;
   compras: ComprasTabela;
   agendamentosRelatorio: AgendamentosRelatorioTabela;

@@ -6,7 +6,7 @@ import { excluirVariacao, listarVariacoes, paginarVariacoes, salvarVariacao, zFi
 import { excluirModelo, listarModelos, salvarModelo, zModeloEtiqueta } from './etiquetas.js';
 import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zImportar, zMovimentacao } from './movimentacoes.js';
 import { importarProdutos, zImportarProdutos } from './importarProdutos.js';
-import { atualizarParcial, atualizarPrecos, atualizarSaldos, buscarProdutosPdv, definirAtivo, excluirProdutos, listarProdutos, listarProdutosPagina, salvarProduto, zFiltroProdutos, zPrecos, zProduto, zProdutoParcial, zBuscaPdv, zIdsConsulta, zSaldos } from './produtos.js';
+import { atualizarParcial, atualizarPrecos, atualizarSaldos, buscarProdutosPdv, definirAtivo, excluirProdutos, listarProdutos, listarProdutosPagina, proximoCodigoBalanca, salvarProduto, zFiltroProdutos, zPrecos, zProduto, zProdutoParcial, zBuscaPdv, zIdsConsulta, zSaldos } from './produtos.js';
 
 const zIds = z.object({ ids: z.array(zUuid).min(1, 'Informe os produtos').max(1000) });
 
@@ -153,6 +153,11 @@ produtosRotas.get('/', async (req, res) => {
 produtosRotas.get('/pdv', async (req, res) => {
   const f = validar(zBuscaPdv, req.query);
   res.json(await noTenant(req, (trx) => buscarProdutosPdv(trx, f)));
+});
+
+// GET /api/produtos/balanca/proximo-codigo → { codigo }: o maior código de balança da empresa + 1
+produtosRotas.get('/balanca/proximo-codigo', async (req, res) => {
+  res.json(await noTenant(req, (trx) => proximoCodigoBalanca(trx)));
 });
 
 // GET /api/produtos/pagina?busca=&aba=todos|simples|...&formato=kit,simples&status=ativo&pagina=1&limite=10&ordem=nome&direcao=asc

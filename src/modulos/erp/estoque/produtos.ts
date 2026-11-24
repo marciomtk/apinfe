@@ -96,6 +96,11 @@ export const zProduto = z.object({
   variacoes: z.array(z.object({ variacaoId: zUuid, opcoes: z.array(zUuid).min(1, 'Escolha ao menos uma opção') })).max(2, 'Máximo de 2 variações').default([]),
   grade: z.array(zItemGrade).max(400, 'Máximo de 400 variações').default([]),
   kit: z.array(zItemKit).max(100, 'Máximo de 100 itens no kit').default([]),
+  /** Balança (só produto simples): código (PLU, único na empresa), peso/peça, validade em dias e tara em kg */
+  codigoBalanca: z.number({ error: 'Código inválido' }).int('Só números inteiros').min(1, 'O código começa em 1').max(999999, 'Até 6 dígitos').nullish().transform((v) => v ?? null),
+  balancaTipo: z.enum(['peso', 'peca']).nullish().transform((v) => v ?? null),
+  balancaValidadeDias: z.number({ error: 'Validade inválida' }).int('Só dias inteiros').min(0, 'Não pode ser negativa').max(999, 'Até 999 dias').nullish().transform((v) => v ?? null),
+  balancaTara: z.number({ error: 'Tara inválida' }).min(0, 'Não pode ser negativa').max(99999.999, 'Tara muito alta').nullish().transform((v) => (v === null || v === undefined ? null : Math.round(v * 1000) / 1000)),
 });
 export type DadosProduto = z.infer<typeof zProduto>;
 
@@ -146,9 +151,19 @@ const COLUNAS = [
   'custoMedio', 'custoUltimaCompra', 'custoAtual', 'metodoPreco', 'markup', 'margemDesejada', 'despesasVenda', 'estoqueMinimo', 'estoqueMaximo', 'controlaEstoque',
   'fichaTecnica', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId', 'fotos', 'descricao', 'conversaoAtiva', 'conversoes', 'fornecedores', 'kit',
 ] as const;
+/** Colunas da balança (0094): só lidas/gravadas com a migração aplicada */
+const COLUNAS_BALANCA = ['codigoBalanca', 'balancaTipo', 'balancaValidadeDias', 'balancaTara'] as const;
+let balancaNoBanco = false;
+/** A migração 0094 (balança) já foi aplicada? (depois de "sim", não consulta mais) */
+export async function temBalanca(trx: Trx) {
+  if (balancaNoBanco) return true;
+  const { rows } = await sql<{ ok: number }>`select 1 as ok from information_schema.columns where table_name = 'estoque_produtos' and column_name = 'codigo_balanca' limit 1`.execute(trx);
+  balancaNoBanco = rows.length > 0;
+  return balancaNoBanco;
+}
 const COLUNAS_GRADE = ['id', 'produtoId', 'opcao1Id', 'opcao2Id', 'ean', 'custoAtual', 'valor', 'valorManual', 'estoque', 'custoMedio', 'custoUltimaCompra', 'ativo', 'fichaTecnica'] as const;
 
-type Linha = Record<(typeof COLUNAS)[number], unknown>;
+type Linha = Record<(typeof COLUNAS)[number], unknown> & Partial<Record<(typeof COLUNAS_BALANCA)[number], unknown>>;
 type LinhaGrade = Record<(typeof COLUNAS_GRADE)[number], unknown>;
 type VariacaoDoProduto = { variacaoId: string; opcoes: string[] };
 
@@ -194,6 +209,12 @@ function paraProduto(l: Linha, variacoes?: VariacaoDoProduto[], grade?: LinhaGra
   if ((l.conversoes as unknown[]).length) p.conversoes = l.conversoes;
   if ((l.fornecedores as unknown[]).length) p.fornecedores = l.fornecedores;
   if (l.formato === 'kit') p.kit = l.kit;
+  if (l.codigoBalanca !== null && l.codigoBalanca !== undefined) {
+    p.codigoBalanca = Number(l.codigoBalanca);
+    p.balancaTipo = l.balancaTipo ?? 'peso';
+    if (l.balancaValidadeDias !== null) p.balancaValidadeDias = Number(l.balancaValidadeDias);
+    if (l.balancaTara !== null) p.balancaTara = Number(l.balancaTara);
+  }
   if (l.formato === 'variacao') {
     p.variacoes = variacoes ?? [];
     p.grade = (grade ?? []).map(paraItemGrade);
@@ -254,9 +275,11 @@ async function montarProdutos(trx: Trx, linhas: { id: string; formato: string }[
 /** Todos os produtos, ou só os dos ids */
 export async function listarProdutos(trx: Trx, ids?: string[]) {
   if (ids && !ids.length) return [];
+  const balanca = await temBalanca(trx);
   const linhas = await trx
     .selectFrom('estoqueProdutos')
     .select(COLUNAS)
+    .$if(balanca, (q) => q.select(COLUNAS_BALANCA))
     .$if(!!ids, (q) => q.where('id', 'in', ids!))
     .orderBy(sql`lower(nome)`)
     .execute();
@@ -290,9 +313,11 @@ export async function buscarProdutosPdv(trx: Trx, f: z.infer<typeof zBuscaPdv>) 
   // Só números (até 15, cabe no bigint): o código vale sem os zeros à esquerda (000500 = 500, como aparece no PDV)
   const codigo = /^\d{1,15}$/.test(f.busca) ? f.busca.replace(/^0+(?=\d)/, '') : null;
   const exato = sql<boolean>`(ean = ${f.busca} or ${codigo === null ? sql`false` : sql`codigo = ${codigo}::bigint`} or exists (select 1 from estoque_produto_grade g where g.produto_id = estoque_produtos.id and g.ativo and g.ean = ${f.busca}))`;
+  const balanca = await temBalanca(trx);
   const linhas = await trx
     .selectFrom('estoqueProdutos')
     .select(COLUNAS)
+    .$if(balanca, (q) => q.select(COLUNAS_BALANCA))
     .where('ativo', '=', true)
     .where(sql<string>`formato::text`, 'in', ['simples', 'variacao', 'kit'])
     .where(sql<boolean>`(${exato} or nome ilike ${like})`)
@@ -373,8 +398,10 @@ export async function listarProdutosPagina(trx: Trx, f: FiltroProdutos) {
     estoque: sql`case when formato = 'variacao' then (select coalesce(sum(g.estoque), 0) from estoque_produto_grade g where g.produto_id = estoque_produtos.id) else estoque end`,
     situacao: sql`ativo`,
   }[f.ordem];
+  const balanca = await temBalanca(trx);
   const linhas = await consulta
     .select(COLUNAS)
+    .$if(balanca, (q) => q.select(COLUNAS_BALANCA))
     .orderBy(f.direcao === 'asc' ? sql`${coluna} asc nulls last` : sql`${coluna} desc nulls last`)
     .orderBy('codigo')
     .limit(f.limite)
@@ -424,6 +451,39 @@ export const dadosDoProduto = (d: DadosProduto) => ({
 });
 
 /**
+ * Balança: só produto simples. Sem código, o produto não vai para a balança (os demais campos ficam vazios).
+ * O código é único na empresa (o índice também garante). Sem a migração 0094, nada é gravado.
+ */
+async function dadosBalanca(trx: Trx, id: string | null, d: DadosProduto) {
+  if (!(await temBalanca(trx))) return {};
+  const codigo = d.formato === 'simples' ? d.codigoBalanca : null;
+  if (codigo !== null) {
+    const outro = await trx
+      .selectFrom('estoqueProdutos')
+      .select(['nome', 'codigo'])
+      .where('codigoBalanca', '=', codigo)
+      .$if(!!id, (q) => q.where('id', '<>', id!))
+      .executeTakeFirst();
+    if (outro) throw conflito(`O código de balança ${codigo} já é do produto ${outro.codigo} - ${outro.nome}`, { codigoBalanca: 'Código já usado em outro produto' });
+  }
+  return {
+    codigoBalanca: codigo,
+    balancaTipo: codigo === null ? null : (d.balancaTipo ?? 'peso'),
+    balancaValidadeDias: codigo === null ? null : d.balancaValidadeDias,
+    balancaTara: codigo === null ? null : d.balancaTara,
+  };
+}
+
+/** Próximo código de balança da empresa: o maior já usado + 1 (1 se nenhum produto tem) */
+export async function proximoCodigoBalanca(trx: Trx) {
+  if (!(await temBalanca(trx))) throw conflito('A balança ainda não está disponível: falta aplicar a migração 0094 no banco.');
+  const r = await trx.selectFrom('estoqueProdutos').select((eb) => eb.fn.max('codigoBalanca').as('maior')).executeTakeFirst();
+  const proximo = Number(r?.maior ?? 0) + 1;
+  if (proximo > 999999) throw conflito('Os códigos de balança chegaram ao limite (999999). Reaproveite um código livre.');
+  return { codigo: proximo };
+}
+
+/**
  * Composição do kit: ao menos um item; cada um é um produto simples ou uma variação (linha da grade) de um
  * produto com variação. Kit dentro de kit, matéria-prima e uso e consumo não entram; o kit não se contém.
  */
@@ -451,7 +511,7 @@ export async function salvarProduto(trx: Trx, id: string | null, d: DadosProduto
   if (d.formato !== 'variacao') d = { ...d, variacoes: [], grade: [] };
   if (d.formato === 'kit') await conferirKit(trx, id, d.kit);
   else d = { ...d, kit: [] };
-  const dados = dadosDoProduto(d);
+  const dados = { ...dadosDoProduto(d), ...(await dadosBalanca(trx, id, d)) };
   const p = id
     ? await trx.updateTable('estoqueProdutos').set(dados).where('id', '=', id).returning('id').executeTakeFirst()
     : await trx

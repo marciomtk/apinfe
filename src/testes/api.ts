@@ -1234,6 +1234,34 @@ try {
     assert.equal(semControle.corpo.estoqueMinimo, undefined, 'sem controle de estoque não tem mínimo');
   });
 
+  await passo('ERP: balança no produto (próximo código = maior + 1, código único por empresa, peso/peça, validade e tara; só produto simples)', async () => {
+    const prox1 = await chamar('GET', '/produtos/balanca/proximo-codigo', tokA);
+    assert.equal(prox1.status, 200, JSON.stringify(prox1.corpo));
+    assert.equal(prox1.corpo.codigo, 1, 'sem produto na balança, começa em 1');
+    const carne = await chamar('POST', '/produtos', tokA, { nome: 'ALCATRA KG', codigoBalanca: 15, balancaTipo: 'peso', balancaValidadeDias: 3, balancaTara: 0.0156 });
+    assert.equal(carne.status, 201, JSON.stringify(carne.corpo));
+    assert.deepEqual([carne.corpo.codigoBalanca, carne.corpo.balancaTipo, carne.corpo.balancaValidadeDias, carne.corpo.balancaTara], [15, 'peso', 3, 0.016], 'tara com 3 casas');
+    assert.equal((await chamar('GET', '/produtos/balanca/proximo-codigo', tokA)).corpo.codigo, 16, 'maior + 1');
+    const repetido = await chamar('POST', '/produtos', tokA, { nome: 'PICANHA KG', codigoBalanca: 15 });
+    assert.equal(repetido.status, 409, 'código de balança repetido');
+    assert.ok(repetido.corpo.campos.codigoBalanca);
+    // Editar o próprio produto com o mesmo código vale; outra empresa usa o mesmo código à vontade
+    const ed = await chamar('PUT', `/produtos/${carne.corpo.id}`, tokA, { nome: 'ALCATRA KG', codigoBalanca: 15, balancaTipo: 'peca' });
+    assert.equal(ed.status, 200, JSON.stringify(ed.corpo));
+    assert.deepEqual([ed.corpo.balancaTipo, ed.corpo.balancaValidadeDias, ed.corpo.balancaTara], ['peca', undefined, undefined]);
+    assert.equal((await chamar('POST', '/produtos', tokB, { nome: 'ALCATRA B', codigoBalanca: 15 })).status, 201, 'outra empresa pode usar o 15');
+    assert.equal((await chamar('GET', '/produtos/balanca/proximo-codigo', tokB)).corpo.codigo, 16);
+    // Validações e regras
+    assert.equal((await chamar('POST', '/produtos', tokA, { nome: 'X', codigoBalanca: 1.5 })).status, 400, 'só inteiro');
+    assert.equal((await chamar('POST', '/produtos', tokA, { nome: 'X', codigoBalanca: 1000000 })).status, 400, 'até 6 dígitos');
+    assert.equal((await chamar('POST', '/produtos', tokA, { nome: 'X', codigoBalanca: 20, balancaTara: -1 })).status, 400, 'tara negativa');
+    const semCodigo = await chamar('POST', '/produtos', tokA, { nome: 'SEM BALANCA', balancaTipo: 'peca', balancaValidadeDias: 5 });
+    assert.deepEqual([semCodigo.corpo.codigoBalanca, semCodigo.corpo.balancaTipo], [undefined, undefined], 'sem código não vai para a balança');
+    const kit = await chamar('PUT', `/produtos/${carne.corpo.id}`, tokA, { nome: 'ALCATRA KG', formato: 'materia-prima', codigoBalanca: 15 });
+    assert.equal(kit.corpo.codigoBalanca, undefined, 'fora do produto simples, sai da balança');
+    assert.equal((await chamar('POST', '/produtos', tokA, { nome: 'PICANHA KG', codigoBalanca: 15 })).status, 201, 'código liberado volta a poder ser usado');
+  });
+
   await passo('ERP: vínculo do produto com o fornecedor (código na nota + conversão); o cadastro do produto não apaga', async () => {
     const p = await chamar('POST', '/produtos', tokA, { nome: 'COCA COLA LATA 350ML', conversaoAtiva: true, conversoes: [{ id: 'cx12', unidadeCompra: 'Caixa (CX)', fator: 12 }] });
     assert.equal(p.status, 201, JSON.stringify(p.corpo));

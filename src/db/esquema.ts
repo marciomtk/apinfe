@@ -990,6 +990,11 @@ export interface EstoqueProdutosTabela extends ColunasTenant {
   conversoes: Json<unknown[]>;
   /** Vínculos com fornecedores (código do produto na nota, conversão e variação de cada um) */
   fornecedores: ColumnType<unknown[], string | undefined, string>;
+  /** Balança (0094): código (PLU, único na empresa), peso/peça, validade em dias e tara em kg */
+  codigoBalanca: number | null;
+  balancaTipo: 'peso' | 'peca' | null;
+  balancaValidadeDias: number | null;
+  balancaTara: DecimalNulo;
 }
 
 /** Grade do produto com variação: uma linha por combinação (EAN, preço, custos e saldo de cada uma) */

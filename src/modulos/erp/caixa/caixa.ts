@@ -301,17 +301,21 @@ export async function listarSessoes(trx: Trx, f: z.infer<typeof zFiltroSessoes>)
 }
 
 /** Valor na gaveta no último fechamento do caixa */
-async function ultimoFechamento(trx: Trx, contaId: string) {
+/** Último fechamento do caixa: o que ficou na gaveta, quando e por quem (null: o caixa nunca foi fechado) */
+async function fechamentoAnterior(trx: Trx, contaId: string) {
   const s = await trx
-    .selectFrom('caixaSessoes')
-    .select(['conferido', 'deixado'])
-    .where('contaId', '=', contaId)
-    .where('fechadaEm', 'is not', null)
-    .orderBy('fechadaEm', 'desc')
+    .selectFrom('caixaSessoes as s')
+    .leftJoin('usuarios as uf', 'uf.id', 's.fechadaPor')
+    .select(['s.conferido', 's.deixado', 's.fechadaEm', 'uf.nome as fechadaPor'])
+    .where('s.contaId', '=', contaId)
+    .where('s.fechadaEm', 'is not', null)
+    .orderBy('s.fechadaEm', 'desc')
     .executeTakeFirst();
+  if (!s) return null;
   // O que ficou na gaveta (fechamentos antigos, sem esse dado: o conferido)
-  return n(s?.deixado ?? s?.conferido);
+  return { valor: n(s.deixado ?? s.conferido), em: s.fechadaEm!, por: s.fechadaPor ?? '' };
 }
+const ultimoFechamento = async (trx: Trx, contaId: string) => (await fechamentoAnterior(trx, contaId))?.valor ?? 0;
 
 /** Caixas da empresa com a situação de cada um (aberto/fechado) e se o usuário pode operá-lo */
 export async function estadoCaixas(trx: Trx, u: UsuarioCaixa) {
@@ -321,11 +325,14 @@ export async function estadoCaixas(trx: Trx, u: UsuarioCaixa) {
   const lista = [];
   for (const c of contas) {
     const s = sessoes.find((x) => x.contaId === c.id);
+    // Fechado: o que ficou na gaveta e o último fechamento (quando e por quem), para a tela de abertura
+    const anterior = s ? null : await fechamentoAnterior(trx, c.id);
     lista.push({
       contaId: c.id,
       nome: c.nome,
       permitido: await podeOperar(trx, c.id, u),
-      valorGaveta: s ? s.resumo.gaveta : await ultimoFechamento(trx, c.id),
+      valorGaveta: s ? s.resumo.gaveta : (anterior?.valor ?? 0),
+      ultimoFechamento: anterior && { em: anterior.em, por: anterior.por },
       sessao: s ? (({ movimentos: _m, ...x }) => x)(s) : null,
     });
   }

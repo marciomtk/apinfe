@@ -197,6 +197,45 @@ export async function fatosDre(trx: Trx, de: string, ate: string): Promise<FatoD
   return fatos;
 }
 
+/**
+ * Fatos da visão de caixa (o DRE pela data do pagamento/recebimento): cada baixa do período, com juros, multa e
+ * desconto (o dinheiro que se moveu), na categoria do lançamento (rateio dividido na proporção). Perda e
+ * transferência não entram (não são dinheiro do resultado). Mesmo cálculo da tela (front: DreRelatorio, regime caixa).
+ */
+export async function fatosDreCaixa(trx: Trx, de: string, ate: string): Promise<FatoDre[]> {
+  const [lancs, categorias, centros] = await Promise.all([
+    listarLancamentos(trx, { de, ate, campo: 'movimento' }),
+    trx.selectFrom('categoriasFinanceiras').select(['id', 'tipo', 'nome', 'paiId']).execute(),
+    trx.selectFrom('centrosCusto').select(['id', 'nome']).execute(),
+  ]);
+  const nomeCentro = (id: string | null | undefined) => centros.find((c) => c.id === id)?.nome ?? SEM_CENTRO;
+  const fatos: FatoDre[] = [];
+  for (const d of lancs)
+    for (const p of d.parcelas)
+      for (const b of p.baixas) {
+        if (b.data < de || b.data > ate) continue;
+        const total = b.valor + b.juros + b.multa - b.desconto;
+        const partes =
+          d.rateio && d.rateios.length
+            ? d.rateios.map((r) => ({ categoriaId: r.categoriaId, centroId: r.centroId, valor: d.valor ? (total * r.valor) / d.valor : total / d.rateios.length }))
+            : [{ categoriaId: d.categoriaId, centroId: d.centroId, valor: total }];
+        for (const parte of partes) {
+          const cat = categorias.find((c) => c.id === parte.categoriaId);
+          const pai = cat?.paiId ? categorias.find((c) => c.id === cat.paiId) : undefined;
+          fatos.push({
+            linha: linhaDaCategoria(cat, categorias),
+            categoriaId: cat?.id ?? EM_BRANCO,
+            categoria: cat?.nome ?? EM_BRANCO,
+            categoriaSuperior: pai?.nome ?? EM_BRANCO,
+            centro: nomeCentro(parte.centroId),
+            mes: b.data.slice(0, 7),
+            valor: d.tipo === 'receita' ? Math.abs(parte.valor) : -Math.abs(parte.valor),
+          });
+        }
+      }
+  return fatos;
+}
+
 /** Soma de uma linha (subgrupo "04.2", grupo "04" ou totalizador "04T") nos fatos que passam no filtro */
 export function somaDre(fatos: FatoDre[], codigo: string, pred: (f: FatoDre) => boolean = () => true): number {
   const linha = ESTRUTURA_DRE.find((l) => l.codigo === codigo);

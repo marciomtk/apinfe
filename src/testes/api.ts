@@ -2992,6 +2992,101 @@ try {
     }
   });
 
+  await passo('ERP: relatórios de Compras (só compras, desconto e frete rateados, finalidade pela natureza) e visão de caixa no agendador', async () => {
+    type Rel = { linhas: Record<string, string | number | null>[]; destaques: { rotulo: string; valor: number }[]; grafico?: { tipo: string; linhas?: Record<string, string | number>[] } };
+    const rel = async (chave: string, q: string, tok = tokA) => {
+      const r = await chamar('GET', `/relatorios/compras/${chave}?${q}`, tok);
+      assert.equal(r.status, 200, `${chave}: ${JSON.stringify(r.corpo)}`);
+      return r.corpo as Rel;
+    };
+    const destaque = (r: Rel, rotulo: string) => r.destaques.find((d) => d.rotulo === rotulo)?.valor;
+    const fornecedor = (await chamar('POST', '/pessoas', tokA, { tipoPessoa: 'juridica', nome: 'Fornecedor Compras', papeis: { cliente: false, fornecedor: true, transportadora: false } })).corpo.id as string;
+    const produto = async (nome: string) => (await chamar('POST', '/produtos', tokA, { nome, valor: 10, unidade: 'Unidade (UN)' })).corpo.id as string;
+    const insumoX = await produto('INSUMO REL X');
+    const insumoY = await produto('INSUMO REL Y');
+    const cat = ((await chamar('GET', '/categorias-financeiras', tokA)).corpo as { id: string; nome: string; tipo: string; paiId: string | null }[]).find((c) => c.tipo === 'despesa' && c.paiId)!;
+    const compra = async (extra: Record<string, unknown>) => {
+      const id = randomUUID();
+      const r = await chamar('PUT', `/compras/${id}`, tokA, { id, numero: 0, movimento: 'compra', fornecedorId: fornecedor, fornecedorNome: 'Fornecedor Compras', categoriaId: cat.id, desconto: 0, descontoTipo: 'valor', frete: 0, seguro: 0, impostos: 0, outros: 0, ...extra });
+      assert.equal(r.status, 200, JSON.stringify(r.corpo));
+    };
+    // Julho: X 10 × 5 (revenda) + Y 2 × 25 (uso e consumo) = 100 − 10 de desconto + 6 de frete + 4 de impostos = 100
+    await compra({
+      dataCompra: '2025-07-10', nf: '123', total: 100, desconto: 10, frete: 6, impostos: 4,
+      itens: [
+        { id: 'a', produtoId: insumoX, nome: 'INSUMO REL X', quantidade: 10, valorUnitario: 5, finalidade: 'revenda' },
+        { id: 'b', produtoId: insumoY, nome: 'INSUMO REL Y', quantidade: 2, valorUnitario: 25, finalidade: 'uso-consumo' },
+      ],
+    });
+    // Agosto: X 4 × 5 = 20 − 10% = 18; item sem finalidade numa compra para industrialização = matéria-prima
+    await compra({ dataCompra: '2025-08-05', total: 18, desconto: 10, descontoTipo: 'percentual', natureza: 'industrializacao', itens: [{ id: 'c', produtoId: insumoX, nome: 'INSUMO REL X', quantidade: 4, valorUnitario: 5 }] });
+    // Cotação não entra
+    await compra({ movimento: 'cotacao', dataCompra: '2025-07-15', total: 999, itens: [{ id: 'd', produtoId: insumoX, nome: 'INSUMO REL X', quantidade: 1, valorUnitario: 999 }] });
+    const periodo = 'de=2025-07-01&ate=2025-08-31';
+
+    const relacao = await rel('relacao-detalhada-das-compras', periodo);
+    assert.deepEqual(
+      relacao.linhas.map((l) => [l.data, l.nf, l.fornecedor, l.categoria, l.itens, l.quantidade, l.bruto, l.desconto, l.adicionais, l.liquido]),
+      [
+        ['2025-07-10', '123', 'Fornecedor Compras', cat.nome, 2, 12, 100, 10, 10, 100],
+        ['2025-08-05', '', 'Fornecedor Compras', cat.nome, 1, 4, 20, 2, 0, 18],
+      ],
+    );
+    // Itens: desconto e frete e outros rateados pelo valor (50/50 em julho); a finalidade
+    const itens = await rel('relacao-detalhada-dos-produtos-comprados', periodo);
+    assert.deepEqual(
+      itens.linhas.map((l) => [l.produto, l.finalidade, l.quantidade, l.unitario, l.bruto, l.desconto, l.adicionais, l.liquido]),
+      [
+        ['INSUMO REL X', 'Revenda', 10, 5, 50, 5, 5, 50],
+        ['INSUMO REL Y', 'Uso e consumo', 2, 25, 50, 5, 5, 50],
+        ['INSUMO REL X', 'Matéria-prima', 4, 5, 20, 2, 0, 18],
+      ],
+    );
+    assert.equal(destaque(itens, 'Quantidade comprada'), 16);
+    // Por mês: julho e agosto
+    const porMes = await rel('grafico-de-compras-por-mes', periodo);
+    assert.deepEqual(porMes.linhas.map((l) => [l.mes, l.compras, l.bruto, l.desconto, l.adicionais, l.liquido]), [['2025-07', 1, 100, 10, 10, 100], ['2025-08', 1, 20, 2, 0, 18]]);
+    assert.deepEqual([destaque(porMes, 'Compras'), destaque(porMes, 'Valor líquido')], [2, 118]);
+    // Por categoria e produto: X em revenda e em matéria-prima separados; o gráfico tem as linhas dos meses
+    const porCat = await rel('compras-por-categoria-financeira-e-produto', periodo);
+    assert.deepEqual(
+      porCat.linhas.map((l) => [l.categoria, l.produto, l.finalidade, l.quantidade, l.bruto]),
+      [
+        [cat.nome, 'INSUMO REL X', 'Revenda', 10, 50],
+        [cat.nome, 'INSUMO REL Y', 'Uso e consumo', 2, 50],
+        [cat.nome, 'INSUMO REL X', 'Matéria-prima', 4, 20],
+      ],
+    );
+    assert.deepEqual(porCat.grafico?.linhas?.map((l) => [l.mes, l.bruto]), [['2025-07', 100], ['2025-08', 20]]);
+    assert.equal((await rel('relacao-detalhada-das-compras', periodo, tokB)).linhas.length, 0, 'outra empresa não vê');
+    assert.equal((await chamar('GET', '/relatorios/compras/relacao-detalhada-das-compras', tokA)).status, 400, 'período obrigatório');
+
+    // Agendador: Compras e visão de caixa (DRE pela data do pagamento) em PDF
+    const chaves = ((await chamar('GET', '/relatorios/agendaveis', tokA)).corpo as { relatorios: { chave: string }[] }).relatorios.map((r) => r.chave);
+    assert.ok(['caixa-gerencial', 'caixa-analise', 'caixa-centros', 'relacao-detalhada-das-compras'].every((k) => chaves.includes(k)));
+    const ag = await chamar('POST', '/relatorios/agendamentos', tokA, {
+      nome: 'Compras e caixa',
+      relatorios: [
+        { relatorio: 'relacao-detalhada-das-compras', tipoPeriodo: 'compra', periodo: 'mes-atual' },
+        { relatorio: 'caixa-gerencial', tipoPeriodo: 'pagamento', periodo: 'mes-atual' },
+        { relatorio: 'caixa-analise', tipoPeriodo: 'pagamento', periodo: 'mes-atual' },
+        { relatorio: 'caixa-centros', tipoPeriodo: 'pagamento', periodo: 'mes-atual' },
+      ],
+      recorrencia: { unidade: 'dia', cada: 1 },
+      horario: '07:00',
+      emails: ['dono@a.com'],
+      mensagem: 'Seguem os relatórios.',
+    });
+    assert.equal(ag.status, 201, JSON.stringify(ag.corpo));
+    const antes = emailsEmConsole.length;
+    const envio = await chamar('POST', `/relatorios/agendamentos/${ag.corpo.id}/enviar`, tokA);
+    assert.equal(envio.corpo.situacao, 'enviado', JSON.stringify(envio.corpo));
+    const anexos = (emailsEmConsole[antes] as { anexos?: { nome: string; conteudo: Buffer }[] }).anexos ?? [];
+    assert.equal(anexos.length, 4);
+    assert.ok(anexos.every((x) => x.conteudo.subarray(0, 4).toString() === '%PDF'), 'PDFs');
+    await chamar('DELETE', `/relatorios/agendamentos/${ag.corpo.id}`, tokA);
+  });
+
   await passo('ERP: anexos no bucket privado do R2 (envio, link assinado, exclusão junto com o lançamento)', async () => {
     const { createServer: criarHttp } = await import('node:http');
     const objetos = new Map<string, Buffer>();

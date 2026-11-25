@@ -35,16 +35,17 @@ export interface Destaque {
   /** Texto menor abaixo do valor (ex.: "R$ 1.200,00 · 80% do valor") */
   detalhe?: string;
 }
+/** `linhas`: dados próprios do gráfico, quando a tabela é outra (ex.: tabela por categoria, gráfico por mês) */
 export type Grafico =
   /** Ranking em barras horizontais (uma série); `alternativas` = outras colunas que a tela deixa escolher */
-  | { tipo: 'barras'; rotulo: string; valor: string; alternativas?: { chave: string; titulo: string }[] }
+  | { tipo: 'barras'; rotulo: string; valor: string; alternativas?: { chave: string; titulo: string }[]; linhas?: Linha[] }
   /**
    * Colunas por período: séries positivas para cima e `negativo` para baixo da linha do zero; com `alternar`, uma
    * série por vez (a tela deixa escolher qual)
    */
-  | { tipo: 'colunas'; eixo: string; series: { chave: string; titulo: string; negativo?: boolean }[]; alternar?: boolean }
+  | { tipo: 'colunas'; eixo: string; series: { chave: string; titulo: string; negativo?: boolean }[]; alternar?: boolean; linhas?: Linha[] }
   /** Linhas por período, uma por série */
-  | { tipo: 'linhas'; eixo: string; series: { chave: string; titulo: string }[] };
+  | { tipo: 'linhas'; eixo: string; series: { chave: string; titulo: string }[]; linhas?: Linha[] };
 
 export interface Relatorio {
   chave: string;

@@ -3,7 +3,8 @@ import { autoTable, type CellHookData } from 'jspdf-autotable';
 import type { Trx } from '../../../db/contexto.js';
 import { relatorioComissoes } from '../ordensServico/comissoes.js';
 import { hojeBrasilia } from './calendario.js';
-import { ESTRUTURA_DRE, SEM_CENTRO, fatosDre, mesAnterior, mesesEntre, rotuloMes, somaDre, type FatoDre } from './dre.js';
+import { ESTRUTURA_DRE, SEM_CENTRO, fatosDre, fatosDreCaixa, mesAnterior, mesesEntre, rotuloMes, somaDre, type FatoDre } from './dre.js';
+import { gerarRelatorioCompras, RELATORIOS_COMPRAS } from './compras.js';
 import type { Coluna, Destaque, Linha, Relatorio } from './base.js';
 import { gerarRelatorioFinanceiro, RELATORIOS_FINANCEIROS } from './financeiro.js';
 import { gerarRelatorioVendas, RELATORIOS_VENDAS } from './vendas.js';
@@ -27,6 +28,10 @@ export const RELATORIOS_AGENDAVEIS: RelatorioAgendavel[] = [
   { chave: 'dre-gerencial', nome: 'DRE Gerencial', tiposPeriodo: [{ chave: 'competencia', nome: 'Competência' }] },
   { chave: 'dre-centros', nome: 'DRE por centros de custo', tiposPeriodo: [{ chave: 'competencia', nome: 'Competência' }] },
   { chave: 'comissoes', nome: 'Comissões por usuário', tiposPeriodo: [{ chave: 'conclusao', nome: 'Conclusão da OS' }], soAdministrador: true },
+  // Visão de caixa: o DRE pela data do pagamento/recebimento (mesmos nomes do catálogo)
+  { chave: 'caixa-gerencial', nome: 'Análise de resultados por mês: visão caixa', tiposPeriodo: [{ chave: 'pagamento', nome: 'Data do pagamento' }] },
+  { chave: 'caixa-analise', nome: 'Análise de resultados com análise vertical e horizontal: visão caixa', tiposPeriodo: [{ chave: 'pagamento', nome: 'Data do pagamento' }] },
+  { chave: 'caixa-centros', nome: 'Análise de resultados por centro de custo: visão caixa', tiposPeriodo: [{ chave: 'pagamento', nome: 'Data do pagamento' }] },
   // Análise financeira (relatorios/financeiro.ts): os de tabela; os gráficos ficam só na tela
   ...(
     [
@@ -56,6 +61,12 @@ export const RELATORIOS_AGENDAVEIS: RelatorioAgendavel[] = [
       ['curva-abc', 'venda', 'Data da venda'],
     ] as const
   ).map(([chave, tipo, nome]) => ({ chave, nome: RELATORIOS_VENDAS.find((r) => r.chave === chave)!.titulo, tiposPeriodo: [{ chave: tipo, nome }] })),
+  // Compras (relatorios/compras.ts): os de tabela (o gráfico por mês fica só na tela)
+  ...(['compras-por-categoria-financeira-e-produto', 'relacao-detalhada-das-compras', 'relacao-detalhada-dos-produtos-comprados'] as const).map((chave) => ({
+    chave,
+    nome: RELATORIOS_COMPRAS.find((r) => r.chave === chave)!.titulo,
+    tiposPeriodo: [{ chave: 'compra', nome: 'Data da compra' }],
+  })),
 ];
 export const relatorioAgendavel = (chave: string) => RELATORIOS_AGENDAVEIS.find((r) => r.chave === chave);
 
@@ -197,9 +208,9 @@ type ModoDre = 'analise' | 'gerencial' | 'centros';
  * `fatosBase` pode trazer o mês anterior ao período (base da análise horizontal);
  * as colunas e os totais usam só os meses do período.
  */
-function pdfDre(doc: jsPDF, modo: ModoDre, titulo: string, fatosBase: FatoDre[], c: Contexto) {
+function pdfDre(doc: jsPDF, modo: ModoDre, titulo: string, fatosBase: FatoDre[], c: Contexto, rotuloPeriodo = 'Período (competência)') {
   const y = cabecalho(doc, titulo, c, [
-    ['Período (competência)', `${dataBr(c.de)} a ${dataBr(c.ate)}`],
+    [rotuloPeriodo, `${dataBr(c.de)} a ${dataBr(c.ate)}`],
     ['Envio automático', 'Agendador de relatórios'],
     ['Impresso em', agoraBr()],
   ]);
@@ -485,8 +496,14 @@ function pdfTabela(doc: jsPDF, r: Relatorio, c: Contexto) {
 export async function gerarRelatorioPdf(trx: Trx, chave: string, c: Contexto): Promise<Buffer> {
   const rel = relatorioAgendavel(chave);
   if (!rel) throw new Error(`Relatório desconhecido: ${chave}`);
-  // Relatórios da base (Análise financeira e Vendas): a mesma função da tela, em tabela
-  const gerar = RELATORIOS_FINANCEIROS.some((r) => r.chave === chave) ? gerarRelatorioFinanceiro : RELATORIOS_VENDAS.some((r) => r.chave === chave) ? gerarRelatorioVendas : null;
+  // Relatórios da base (Análise financeira, Vendas e Compras): a mesma função da tela, em tabela
+  const gerar = RELATORIOS_FINANCEIROS.some((r) => r.chave === chave)
+    ? gerarRelatorioFinanceiro
+    : RELATORIOS_VENDAS.some((r) => r.chave === chave)
+      ? gerarRelatorioVendas
+      : RELATORIOS_COMPRAS.some((r) => r.chave === chave)
+        ? gerarRelatorioCompras
+        : null;
   if (gerar) {
     const r = await gerar(trx, chave, { de: c.de, ate: c.ate }, hojeBrasilia());
     // Muitas colunas: paisagem
@@ -495,12 +512,16 @@ export async function gerarRelatorioPdf(trx: Trx, chave: string, c: Contexto): P
     rodape(doc, c);
     return Buffer.from(doc.output('arraybuffer'));
   }
-  const modo = chave.startsWith('dre-') ? (chave.slice(4) as ModoDre) : null;
+  // DRE (competência) e visão de caixa (o mesmo DRE pela data do pagamento)
+  const caixa = chave.startsWith('caixa-');
+  const modo = chave.startsWith('dre-') ? (chave.slice(4) as ModoDre) : caixa ? (chave.slice(6) as ModoDre) : null;
   // DRE com muitas colunas (análise ou vários meses/centros) sai em paisagem
   const doc = novoDoc(!!modo);
-  // Análise horizontal: carrega também o mês anterior ao período (base de comparação do 1º mês)
-  if (modo) pdfDre(doc, modo, rel.nome, await fatosDre(trx, modo === 'analise' ? `${mesAnterior(c.de.slice(0, 7))}-01` : c.de, c.ate), c);
-  else await pdfComissoes(doc, trx, c);
+  if (modo) {
+    // Análise horizontal: carrega também o mês anterior ao período (base de comparação do 1º mês)
+    const de = modo === 'analise' ? `${mesAnterior(c.de.slice(0, 7))}-01` : c.de;
+    pdfDre(doc, modo, rel.nome, await (caixa ? fatosDreCaixa(trx, de, c.ate) : fatosDre(trx, de, c.ate)), c, caixa ? 'Período (data do pagamento)' : 'Período (competência)');
+  } else await pdfComissoes(doc, trx, c);
   rodape(doc, c);
   return Buffer.from(doc.output('arraybuffer'));
 }

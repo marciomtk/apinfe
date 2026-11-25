@@ -2663,6 +2663,166 @@ try {
     assert.equal(((await chamar('GET', '/relatorios/agendamentos', tokAna)).corpo as Ag[]).length, 0);
   });
 
+  await passo('ERP: relatórios da Análise financeira (baixas, inadimplentes, categorias, centros, posição, relação, caixa, gráficos, vendedores, agendador)', async () => {
+    type Rel = { titulo: string; colunas: { chave: string }[]; linhas: Record<string, string | number | null>[]; destaques: { rotulo: string; valor: number }[]; grafico?: { tipo: string; series?: { chave: string; titulo: string }[] } };
+    const rel = async (chave: string, q: string, tok = tokA) => {
+      const r = await chamar('GET', `/relatorios/financeiro/${chave}?${q}`, tok);
+      assert.equal(r.status, 200, `${chave}: ${JSON.stringify(r.corpo)}`);
+      return r.corpo as Rel;
+    };
+    const destaque = (r: Rel, rotulo: string) => r.destaques.find((d) => d.rotulo === rotulo)?.valor;
+    const cats = (await chamar('GET', '/categorias-financeiras', tokA)).corpo as { id: string; nome: string; tipo: string; paiId: string | null }[];
+    const [despA, despB] = cats.filter((c) => c.tipo === 'despesa' && c.paiId);
+    const rec = cats.find((c) => c.tipo === 'receita' && c.paiId)!;
+    const conta = ((await chamar('GET', '/contas-financeiras', tokA)).corpo as { id: string; padrao: boolean }[]).find((c) => c.padrao)!.id;
+    const cliente = (await chamar('POST', '/pessoas', tokA, { tipoPessoa: 'juridica', nome: 'Cliente Relatórios', papeis: { cliente: true, fornecedor: false, transportadora: false } })).corpo.id;
+    const centro = (await chamar('POST', '/centros-custo', tokA, { nome: 'Centro Relatórios', codigo: 'CR' })).corpo;
+    const criar = async (corpo: Record<string, unknown>) => {
+      const r = await chamar('POST', '/lancamentos', tokA, { contaId: conta, fornecedorId: cliente, ...corpo });
+      assert.equal(r.status, 201, JSON.stringify(r.corpo));
+    };
+    // Receita em 3 parcelas: a 1ª recebida com juros (2) e desconto (1), a 2ª vencida e a 3ª a vencer (2030)
+    await criar({
+      tipo: 'receita', competencia: '2025-03-05', descricao: 'Serviço R1', valor: 300, categoriaId: rec.id, centroId: centro.id, parcelamento: 3,
+      parcelas: [
+        { numero: 1, vencimento: '2025-03-10', valor: 100, baixas: [{ data: '2025-03-10', valor: 100, juros: 2, desconto: 1, contaId: conta }] },
+        { numero: 2, vencimento: '2025-04-10', valor: 100 },
+        { numero: 3, vencimento: '2030-05-10', valor: 100 },
+      ],
+    });
+    // Despesa rateada: 150 no centro e 50 sem centro, paga com multa de 4
+    await criar({
+      tipo: 'despesa', competencia: '2025-03-08', descricao: 'Despesa D1', valor: 200, rateio: true,
+      rateios: [{ categoriaId: despA.id, centroId: centro.id, valor: 150 }, { categoriaId: despB.id, valor: 50 }],
+      parcelas: [{ numero: 1, vencimento: '2025-03-15', valor: 200, baixas: [{ data: '2025-03-15', valor: 200, multa: 4, contaId: conta }] }],
+    });
+    // Receita com perda: recebeu 30 e 20 viraram perda
+    await criar({
+      tipo: 'receita', competencia: '2025-03-20', descricao: 'Venda R2', valor: 50, categoriaId: rec.id, centroId: centro.id,
+      parcelas: [{ numero: 1, vencimento: '2025-03-25', valor: 50, perda: 20, baixas: [{ data: '2025-03-25', valor: 30, contaId: conta }] }],
+    });
+    const marco = 'de=2025-03-01&ate=2025-03-31';
+    const marcoAbril = 'de=2025-03-01&ate=2025-04-30';
+
+    // Recebimentos: 100 + 2 − 1 = 101 e 30
+    const recs = await rel('analise-de-recebimentos', marco);
+    assert.equal(recs.linhas.length, 2);
+    assert.deepEqual([destaque(recs, 'Total recebido'), destaque(recs, 'Juros e multa recebidos'), destaque(recs, 'Descontos concedidos')], [131, 2, 1]);
+    // Pagamentos: a baixa rateada vira duas linhas (a multa também é dividida)
+    const pags = await rel('analise-de-pagamentos', marco);
+    assert.deepEqual(
+      pags.linhas.map((l) => [l.categoria, l.centro, l.valor, l.encargos, l.total]),
+      [
+        [despA.nome, 'Centro Relatórios', 150, 3, 153],
+        [despB.nome, 'Sem centro de custo', 50, 1, 51],
+      ],
+    );
+    assert.deepEqual([destaque(pags, 'Total pago'), destaque(pags, 'Pagamentos')], [204, 1]);
+
+    // Inadimplentes: só a 2ª parcela (vencida e em aberto); a 3ª ainda vai vencer
+    const inad = await rel('analise-de-inadimplentes', marcoAbril);
+    assert.deepEqual(inad.linhas.map((l) => [l.pessoa, l.descricao, l.aberto, l.faixa]), [['Cliente Relatórios', 'Serviço R1 (2/3)', 100, 'Mais de 90 dias']]);
+    assert.equal((await rel('analise-de-inadimplentes', '')).linhas.some((l) => l.descricao === 'Serviço R1 (3/3)'), false, 'a vencer não entra');
+
+    // Por categorias (receitas): a vencer 100, vencido 100, baixado 130, perda 20, total 350
+    const porCat = await rel('analise-por-categorias', 'de=2025-03-01&ate=2030-12-31&tipo=receita');
+    const linhaRec = porCat.linhas.find((l) => l.categoria === rec.nome && l.centro === 'Centro Relatórios')!;
+    assert.deepEqual([linhaRec.aVencer, linhaRec.vencido, linhaRec.baixado, linhaRec.perda, linhaRec.total], [100, 100, 130, 20, 350]);
+    assert.equal(porCat.linhas.some((l) => l.tipo === 'Despesas'), false, 'só receitas');
+    // Por centros (despesas de março): o rateio separa os centros
+    const porCentro = await rel('analise-por-centros-de-custo', `${marco}&tipo=despesa`);
+    assert.deepEqual(
+      porCentro.linhas.map((l) => [l.centro, l.categoria, l.baixado, l.total]),
+      [
+        ['Centro Relatórios', despA.nome, 150, 150],
+        ['Sem centro de custo', despB.nome, 50, 50],
+      ],
+    );
+
+    // Gráficos por categoria: pela competência 150/50 (75% e 25%); pelo pagamento, com a multa, 153/51
+    const gComp = await rel('grafico-de-despesas-por-categoria', marco);
+    assert.deepEqual(gComp.linhas.map((l) => [l.categoria, l.valor, l.percentual]), [[despA.nome, 150, 75], [despB.nome, 50, 25]]);
+    assert.equal(gComp.grafico?.tipo, 'barras');
+    assert.deepEqual((await rel('grafico-de-despesas-por-categoria', `${marco}&data=pagamento`)).linhas.map((l) => l.valor), [153, 51]);
+    assert.equal(destaque(await rel('grafico-de-receitas-por-categoria', marco), 'Total de receitas'), 350);
+    // Receitas × despesas por vencimento: por dia no mês; por mês acima de 62 dias
+    const venc = await rel('grafico-de-receitas-e-despesas-por-vencimento', marco);
+    assert.equal(venc.linhas.length, 31);
+    assert.deepEqual([destaque(venc, 'Receitas'), destaque(venc, 'Despesas'), destaque(venc, 'Saldo')], [150, 200, -50]);
+    assert.deepEqual(venc.linhas.find((l) => l.periodo === '2025-03-15'), { periodo: '2025-03-15', receitas: 0, despesas: 200, saldo: -200 });
+    assert.equal((await rel('grafico-de-receitas-e-despesas-por-vencimento', 'de=2025-01-01&ate=2025-12-31')).linhas.length, 12);
+    // Saldo mensal por centro (competência): Centro Relatórios = 300 + 50 − 150 = 200; sem centro = −50
+    const saldos = await rel('grafico-de-saldo-mensal-por-centro-de-custo', marcoAbril);
+    assert.equal(saldos.linhas.length, 2, 'março e abril');
+    const serie = saldos.grafico!.series!.find((s) => s.titulo === 'Centro Relatórios')!;
+    assert.deepEqual([saldos.linhas[0][serie.chave], saldos.linhas[0].total, saldos.linhas[1].total], [200, 150, 0]);
+
+    // Posição por cliente (todo o período): 4 parcelas
+    const pos = await rel('posicao-de-contas-por-cliente-fornecedor', 'tipo=receita');
+    const doCliente = pos.linhas.find((l) => l.pessoa === 'Cliente Relatórios')!;
+    assert.deepEqual([doCliente.parcelas, doCliente.aVencer, doCliente.vencido, doCliente.baixado, doCliente.perda, doCliente.total], [4, 100, 100, 130, 20, 350]);
+    assert.equal((await rel('posicao-de-contas-por-cliente-fornecedor', 'tipo=despesa')).linhas.find((l) => l.pessoa === 'Cliente Relatórios')?.baixado, 200);
+
+    // Relação de contas: a situação de cada parcela
+    const relacao = await rel('relacao-de-contas-a-receber-pagar', marcoAbril);
+    assert.deepEqual(
+      relacao.linhas.map((l) => [l.vencimento, l.tipo, l.situacao, l.aberto]),
+      [
+        ['2025-03-10', 'A receber', 'Recebido', 0],
+        ['2025-03-15', 'A pagar', 'Pago', 0],
+        ['2025-03-25', 'A receber', 'Perda', 0],
+        ['2025-04-10', 'A receber', 'Vencido', 100],
+      ],
+    );
+    assert.deepEqual([destaque(relacao, 'A receber (em aberto)'), destaque(relacao, 'Vencido a receber'), destaque(relacao, 'A pagar (em aberto)')], [100, 100, 0]);
+
+    // Lançamentos no caixa: entram 101 e 30, sai 204 e o previsto atrasado (100)
+    const caixa = await rel('relacao-de-lancamentos-no-caixa', marcoAbril);
+    assert.deepEqual([destaque(caixa, 'Entradas'), destaque(caixa, 'Saídas')], [231, 204]);
+    assert.ok(caixa.linhas.some((l) => l.situacao === 'Atrasado' && l.entrada === 100));
+    assert.equal(destaque(await rel('relacao-de-lancamentos-no-caixa', `${marcoAbril}&situacao=realizados`), 'Entradas'), 131);
+
+    // Lançamentos por categoria e centro (competência): receitas positivas e despesas negativas
+    const lpc = await rel('relacao-de-lancamentos-por-categorias-e-centros-de-custo', marco);
+    assert.equal(lpc.linhas.length, 4);
+    assert.equal(lpc.linhas.reduce((s, l) => s + Number(l.valor), 0), 150);
+    // Recebimentos e pagamentos detalhados: pagamento negativo; saldo = 131 − 204
+    const det = await rel('relacao-detalhada-de-recebimentos-e-pagamentos', marco);
+    assert.deepEqual([destaque(det, 'Recebido'), destaque(det, 'Pago'), destaque(det, 'Saldo')], [131, 204, -73]);
+    const pagamento = det.linhas.find((l) => l.tipo === 'Pagamento')!;
+    assert.deepEqual([pagamento.valor, pagamento.multa, pagamento.total], [-200, -4, -204]);
+
+    // Vendedores: vendas do PDV e OS concluídas da empresa
+    assert.ok(Array.isArray((await rel('situacao-financeira-por-vendedores', 'de=2026-01-01&ate=2026-12-31')).linhas));
+
+    // Período obrigatório, data inicial maior que a final, relatório desconhecido; outra empresa não vê
+    assert.equal((await chamar('GET', '/relatorios/financeiro/analise-de-pagamentos', tokA)).status, 400);
+    assert.equal((await chamar('GET', '/relatorios/financeiro/analise-de-pagamentos?de=2025-03-31&ate=2025-03-01', tokA)).status, 400);
+    assert.equal((await chamar('GET', `/relatorios/financeiro/nao-existe?${marco}`, tokA)).status, 404);
+    assert.equal((await rel('analise-de-recebimentos', marco, tokB)).linhas.length, 0);
+
+    // Agendador: os relatórios de tabela vão em PDF
+    const ag = await chamar('POST', '/relatorios/agendamentos', tokA, {
+      nome: 'Financeiro do mês',
+      relatorios: [
+        { relatorio: 'analise-de-recebimentos', tipoPeriodo: 'recebimento', periodo: 'mes-atual' },
+        { relatorio: 'relacao-de-contas-a-receber-pagar', tipoPeriodo: 'vencimento', periodo: 'mes-atual' },
+      ],
+      recorrencia: { unidade: 'dia', cada: 1 },
+      horario: '07:00',
+      emails: ['dono@a.com'],
+      mensagem: 'Seguem os relatórios.',
+    });
+    assert.equal(ag.status, 201, JSON.stringify(ag.corpo));
+    const antes = emailsEmConsole.length;
+    const envio = await chamar('POST', `/relatorios/agendamentos/${ag.corpo.id}/enviar`, tokA);
+    assert.equal(envio.corpo.situacao, 'enviado', JSON.stringify(envio.corpo));
+    const anexos = (emailsEmConsole[antes] as { anexos?: { nome: string; conteudo: Buffer }[] }).anexos ?? [];
+    assert.equal(anexos.length, 2);
+    assert.ok(anexos.every((x) => x.conteudo.subarray(0, 4).toString() === '%PDF'), 'anexos em PDF');
+    assert.equal((await chamar('DELETE', `/relatorios/agendamentos/${ag.corpo.id}`, tokA)).status, 204);
+  });
+
   await passo('ERP: anexos no bucket privado do R2 (envio, link assinado, exclusão junto com o lançamento)', async () => {
     const { createServer: criarHttp } = await import('node:http');
     const objetos = new Map<string, Buffer>();

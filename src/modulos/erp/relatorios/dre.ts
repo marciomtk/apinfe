@@ -130,7 +130,8 @@ function somarMeses(iso: string, n: number) {
   alvo.setUTCDate(Math.min(d, ultimo));
   return alvo.toISOString().slice(0, 10);
 }
-function dataOcorrencia(base: string, r: { cada: number; frequencia: 'dia' | 'semana' | 'mes' | 'ano' }, i: number) {
+/** Competência da ocorrência `i` (0 = a primeira) de um lançamento recorrente */
+export function dataOcorrencia(base: string, r: { cada: number; frequencia: 'dia' | 'semana' | 'mes' | 'ano' }, i: number) {
   const passo = i * r.cada;
   if (r.frequencia === 'dia') return somarDias(base, passo);
   if (r.frequencia === 'semana') return somarDias(base, passo * 7);

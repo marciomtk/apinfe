@@ -2,7 +2,9 @@ import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData } from 'jspdf-autotable';
 import type { Trx } from '../../../db/contexto.js';
 import { relatorioComissoes } from '../ordensServico/comissoes.js';
+import { hojeBrasilia } from './calendario.js';
 import { ESTRUTURA_DRE, SEM_CENTRO, fatosDre, mesAnterior, mesesEntre, rotuloMes, somaDre, type FatoDre } from './dre.js';
+import { gerarRelatorioFinanceiro, RELATORIOS_FINANCEIROS, type Coluna, type Linha, type Relatorio } from './financeiro.js';
 
 /*
  * Relatórios que o agendador sabe gerar no servidor (PDF A4 no padrão de impressão do ERP: cabeçalho com a
@@ -23,6 +25,21 @@ export const RELATORIOS_AGENDAVEIS: RelatorioAgendavel[] = [
   { chave: 'dre-gerencial', nome: 'DRE Gerencial', tiposPeriodo: [{ chave: 'competencia', nome: 'Competência' }] },
   { chave: 'dre-centros', nome: 'DRE por centros de custo', tiposPeriodo: [{ chave: 'competencia', nome: 'Competência' }] },
   { chave: 'comissoes', nome: 'Comissões por usuário', tiposPeriodo: [{ chave: 'conclusao', nome: 'Conclusão da OS' }], soAdministrador: true },
+  // Análise financeira (relatorios/financeiro.ts): os de tabela; os gráficos ficam só na tela
+  ...(
+    [
+      ['analise-de-pagamentos', 'pagamento', 'Data do pagamento'],
+      ['analise-de-recebimentos', 'recebimento', 'Data do recebimento'],
+      ['analise-de-inadimplentes', 'vencimento', 'Vencimento'],
+      ['analise-por-categorias', 'vencimento', 'Vencimento'],
+      ['analise-por-centros-de-custo', 'vencimento', 'Vencimento'],
+      ['relacao-de-contas-a-receber-pagar', 'vencimento', 'Vencimento'],
+      ['relacao-de-lancamentos-no-caixa', 'movimento', 'Data do movimento'],
+      ['relacao-de-lancamentos-por-categorias-e-centros-de-custo', 'competencia', 'Competência'],
+      ['relacao-detalhada-de-recebimentos-e-pagamentos', 'pagamento', 'Data do pagamento ou recebimento'],
+      ['situacao-financeira-por-vendedores', 'venda', 'Data da venda'],
+    ] as const
+  ).map(([chave, tipo, nome]) => ({ chave, nome: RELATORIOS_FINANCEIROS.find((r) => r.chave === chave)!.titulo, tiposPeriodo: [{ chave: tipo, nome }] })),
 ];
 export const relatorioAgendavel = (chave: string) => RELATORIOS_AGENDAVEIS.find((r) => r.chave === chave);
 
@@ -151,7 +168,8 @@ function rodape(doc: jsPDF, c: Contexto) {
 const estiloTabela = {
   theme: 'plain' as const,
   styles: { font: 'helvetica', fontSize: 8, cellPadding: { top: 3, right: 4, bottom: 3, left: 4 }, textColor: TEXTO, lineColor: '#dddddd', lineWidth: { bottom: 0.6 } },
-  headStyles: { fillColor: '#f2f2f2', textColor: TEXTO, fontStyle: 'bold' as const, fontSize: 7.5 },
+  // Mesmo cabeçalho das tabelas da impressão A4 do sistema (front: COR_CABECALHO em utils/relatorioA4.ts)
+  headStyles: { fillColor: '#404040', textColor: '#ffffff', fontStyle: 'bold' as const, fontSize: 7.5 },
   margin: { left: M, right: M, bottom: 34, top: 40 },
 };
 
@@ -318,10 +336,131 @@ async function pdfComissoes(doc: jsPDF, trx: Trx, c: Contexto) {
   }
 }
 
+/* ---------------- Análise financeira (tabela genérica) ---------------- */
+
+const MESES_LONGOS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const mesLongo = (m: string) => `${MESES_LONGOS[Number(m.slice(5, 7)) - 1]}/${m.slice(0, 4)}`;
+
+/** Valor da célula no formato da tela (moeda, data, mês, inteiro, %) */
+function celula(col: Coluna, v: Linha[string]) {
+  if (v === null || v === undefined || v === '') return '';
+  if (col.tipo === 'moeda') return brl(Number(v));
+  if (col.tipo === 'percentual') return `${brl(Number(v))}%`;
+  if (col.tipo === 'inteiro') return num(Number(v));
+  if (col.tipo === 'data') return dataBr(String(v));
+  if (col.tipo === 'mes') return mesLongo(String(v));
+  return String(v);
+}
+
+/**
+ * Tabela no padrão da tela: agrupada pelo agrupamento padrão do relatório (linha do grupo, linhas e subtotal) e o
+ * total no fim; os destaques vão em cima, como na tela.
+ */
+function pdfTabela(doc: jsPDF, r: Relatorio, c: Contexto) {
+  const L = doc.internal.pageSize.getWidth();
+  let y = cabecalho(doc, r.titulo, c, [...r.info, ['Envio automático', 'Agendador de relatórios'], ['Impresso em', agoraBr()]]);
+  // Destaques em até 4 colunas (rótulo cinza em cima, valor em negrito)
+  if (r.destaques.length) {
+    const col = (L - 2 * M) / Math.min(4, r.destaques.length);
+    r.destaques.forEach((d, i) => {
+      const cx = M + (i % 4) * col;
+      const cy = y + 4 + Math.floor(i / 4) * 28;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(CINZA);
+      doc.text(d.rotulo, cx, cy + 8);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(TEXTO);
+      doc.text(d.tipo === 'moeda' ? `R$ ${brl(d.valor)}` : `${num(d.valor)}${d.sufixo ?? ''}`, cx, cy + 21);
+    });
+    y += Math.ceil(r.destaques.length / 4) * 28 + 10;
+  }
+  if (!r.linhas.length) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(TEXTO);
+    doc.text(r.vazio, M, y + 16);
+    return;
+  }
+  const agrup = r.agrupamentos[0];
+  const somar = (linhas: Linha[]) => r.colunas.map((col) => (col.soma ? linhas.reduce((s, l) => s + (Number(l[col.chave]) || 0), 0) : null));
+  const linhaTotal = (rotulo: string, linhas: Linha[]) => {
+    const somas = somar(linhas);
+    const primeira = somas.findIndex((v) => v !== null);
+    if (primeira < 0) return null;
+    // O rótulo ocupa as colunas antes da primeira soma
+    return [{ content: rotulo, colSpan: Math.max(1, primeira) }, ...r.colunas.slice(Math.max(1, primeira)).map((col, i) => (somas[i + Math.max(1, primeira)] === null ? '' : celula(col, Math.round(somas[i + Math.max(1, primeira)]! * 100) / 100)))];
+  };
+  type Corpo = (string | { content: string; colSpan: number })[];
+  const corpo: Corpo[] = [];
+  const estilo: ('grupo' | 'subtotal' | 'total' | 'linha')[] = [];
+  const grupos = new Map<string, Linha[]>();
+  if (agrup?.chave) {
+    for (const l of r.linhas) {
+      const k = agrup.mes ? String(l[agrup.chave] ?? '').slice(0, 7) : String(l[agrup.chave] ?? '');
+      grupos.set(k, [...(grupos.get(k) ?? []), l]);
+    }
+  } else grupos.set('', r.linhas);
+  const chaves = [...grupos.keys()].sort((a, b) => (agrup?.mes ? a.localeCompare(b) : a.localeCompare(b, 'pt-BR', { numeric: true })));
+  for (const k of chaves) {
+    const linhas = grupos.get(k)!;
+    const rotulo = agrup?.mes ? mesLongo(k) : k || '(em branco)';
+    if (agrup?.chave) {
+      corpo.push([{ content: `${agrup.titulo}: ${rotulo}`, colSpan: r.colunas.length }]);
+      estilo.push('grupo');
+    }
+    for (const l of linhas) {
+      corpo.push(r.colunas.map((col) => celula(col, l[col.chave])));
+      estilo.push('linha');
+    }
+    const sub = agrup?.chave ? linhaTotal(`Total de ${rotulo}`, linhas) : null;
+    if (sub) {
+      corpo.push(sub);
+      estilo.push('subtotal');
+    }
+  }
+  const total = linhaTotal('Total', r.linhas);
+  if (total) {
+    corpo.push(total);
+    estilo.push('total');
+  }
+  const direita = (col: Coluna) => col.tipo === 'moeda' || col.tipo === 'inteiro' || col.tipo === 'percentual';
+  autoTable(doc, {
+    ...estiloTabela,
+    startY: y,
+    head: [r.colunas.map((col) => col.titulo)],
+    body: corpo,
+    columnStyles: Object.fromEntries(r.colunas.map((col, i) => [i, direita(col) ? { halign: 'right' as const } : {}])),
+    didParseCell: (h: CellHookData) => {
+      if (h.section === 'head' && r.colunas[h.column.index] && direita(r.colunas[h.column.index])) h.cell.styles.halign = 'right';
+      if (h.section !== 'body') return;
+      const e = estilo[h.row.index];
+      if (e === 'grupo') {
+        h.cell.styles.fontStyle = 'bold';
+        h.cell.styles.fillColor = '#eeeeee';
+        h.cell.styles.halign = 'left';
+      } else if (e === 'subtotal' || e === 'total') {
+        h.cell.styles.fontStyle = 'bold';
+        h.cell.styles.lineWidth = { top: 0.8, bottom: 0.6 };
+        h.cell.styles.lineColor = TEXTO;
+      }
+    },
+  });
+}
+
 /** Gera o PDF do relatório no intervalo (de/ate) */
 export async function gerarRelatorioPdf(trx: Trx, chave: string, c: Contexto): Promise<Buffer> {
   const rel = relatorioAgendavel(chave);
   if (!rel) throw new Error(`Relatório desconhecido: ${chave}`);
+  if (RELATORIOS_FINANCEIROS.some((r) => r.chave === chave)) {
+    const r = await gerarRelatorioFinanceiro(trx, chave, { de: c.de, ate: c.ate }, hojeBrasilia());
+    // Muitas colunas: paisagem
+    const doc = novoDoc(r.colunas.length > 7);
+    pdfTabela(doc, r, c);
+    rodape(doc, c);
+    return Buffer.from(doc.output('arraybuffer'));
+  }
   const modo = chave.startsWith('dre-') ? (chave.slice(4) as ModoDre) : null;
   // DRE com muitas colunas (análise ou vários meses/centros) sai em paisagem
   const doc = novoDoc(!!modo);

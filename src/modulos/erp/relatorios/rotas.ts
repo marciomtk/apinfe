@@ -14,6 +14,7 @@ import {
   type UsuarioAgendador,
   zAgendamento,
 } from './agendamentos.js';
+import { gerarRelatorioFinanceiro, zFiltroFinanceiro } from './financeiro.js';
 
 /** /api/relatorios — agendador de relatórios (envio por e-mail em PDF) */
 export const relatoriosRotas = Router();
@@ -34,6 +35,14 @@ relatoriosRotas.post('/agendamentos/previa', (req, res) => {
   const { recorrencia, horario } = validar(zAgendamento.pick({ recorrencia: true, horario: true }), req.body);
   usuario(req);
   res.json({ resumo: resumoRecorrencia(recorrencia), proximoEnvio: proximoEnvio(recorrencia, horario, hojeBrasilia()) });
+});
+
+// GET /api/relatorios/financeiro/:chave?de&ate&data&tipo&situacao → relatório da Análise financeira (tela, impressão e exportação)
+relatoriosRotas.get('/financeiro/:chave', async (req, res) => {
+  const chave = validar(z.string().max(80), req.params.chave);
+  const f = validar(zFiltroFinanceiro, req.query);
+  usuario(req);
+  res.json(await noTenant(req, (trx) => gerarRelatorioFinanceiro(trx, chave, f)));
 });
 
 // GET /api/relatorios/agendamentos → os agendamentos do usuário (administrador: todos)

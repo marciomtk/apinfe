@@ -14,7 +14,9 @@ import {
   type UsuarioAgendador,
   zAgendamento,
 } from './agendamentos.js';
-import { gerarRelatorioFinanceiro, zFiltroFinanceiro } from './financeiro.js';
+import { zFiltroRelatorio } from './base.js';
+import { gerarRelatorioFinanceiro } from './financeiro.js';
+import { gerarRelatorioVendas } from './vendas.js';
 
 /** /api/relatorios — agendador de relatórios (envio por e-mail em PDF) */
 export const relatoriosRotas = Router();
@@ -40,9 +42,17 @@ relatoriosRotas.post('/agendamentos/previa', (req, res) => {
 // GET /api/relatorios/financeiro/:chave?de&ate&data&tipo&situacao → relatório da Análise financeira (tela, impressão e exportação)
 relatoriosRotas.get('/financeiro/:chave', async (req, res) => {
   const chave = validar(z.string().max(80), req.params.chave);
-  const f = validar(zFiltroFinanceiro, req.query);
+  const f = validar(zFiltroRelatorio, req.query);
   usuario(req);
   res.json(await noTenant(req, (trx) => gerarRelatorioFinanceiro(trx, chave, f)));
+});
+
+// GET /api/relatorios/vendas/:chave?de&ate&origem&criterio → relatório de Vendas (e a Curva ABC), mesmo formato
+relatoriosRotas.get('/vendas/:chave', async (req, res) => {
+  const chave = validar(z.string().max(80), req.params.chave);
+  const f = validar(zFiltroRelatorio, req.query);
+  usuario(req);
+  res.json(await noTenant(req, (trx) => gerarRelatorioVendas(trx, chave, f)));
 });
 
 // GET /api/relatorios/agendamentos → os agendamentos do usuário (administrador: todos)

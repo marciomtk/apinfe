@@ -4,7 +4,9 @@ import type { Trx } from '../../../db/contexto.js';
 import { relatorioComissoes } from '../ordensServico/comissoes.js';
 import { hojeBrasilia } from './calendario.js';
 import { ESTRUTURA_DRE, SEM_CENTRO, fatosDre, mesAnterior, mesesEntre, rotuloMes, somaDre, type FatoDre } from './dre.js';
-import { gerarRelatorioFinanceiro, RELATORIOS_FINANCEIROS, type Coluna, type Linha, type Relatorio } from './financeiro.js';
+import type { Coluna, Destaque, Linha, Relatorio } from './base.js';
+import { gerarRelatorioFinanceiro, RELATORIOS_FINANCEIROS } from './financeiro.js';
+import { gerarRelatorioVendas, RELATORIOS_VENDAS } from './vendas.js';
 
 /*
  * Relatórios que o agendador sabe gerar no servidor (PDF A4 no padrão de impressão do ERP: cabeçalho com a
@@ -40,6 +42,20 @@ export const RELATORIOS_AGENDAVEIS: RelatorioAgendavel[] = [
       ['situacao-financeira-por-vendedores', 'venda', 'Data da venda'],
     ] as const
   ).map(([chave, tipo, nome]) => ({ chave, nome: RELATORIOS_FINANCEIROS.find((r) => r.chave === chave)!.titulo, tiposPeriodo: [{ chave: tipo, nome }] })),
+  // Vendas (relatorios/vendas.ts): os de tabela com período (Clientes sem vendas e Relação de clientes não usam período)
+  ...(
+    [
+      ['total-de-vendas-por-mes', 'venda', 'Data da venda'],
+      ['relacao-detalhada-das-vendas', 'venda', 'Data da venda'],
+      ['relacao-detalhada-de-produtos-vendidos', 'venda', 'Data da venda'],
+      ['relacao-detalhada-de-servicos-prestados', 'conclusao', 'Conclusão da OS'],
+      ['analise-das-vendas-por-cliente', 'venda', 'Data da venda'],
+      ['analise-das-vendas-por-vendedor', 'venda', 'Data da venda'],
+      ['situacao-dos-orcamentos', 'orcamento', 'Data do orçamento'],
+      ['situacao-financeira-por-cliente-e-servico', 'conclusao', 'Conclusão da OS'],
+      ['curva-abc', 'venda', 'Data da venda'],
+    ] as const
+  ).map(([chave, tipo, nome]) => ({ chave, nome: RELATORIOS_VENDAS.find((r) => r.chave === chave)!.titulo, tiposPeriodo: [{ chave: tipo, nome }] })),
 ];
 export const relatorioAgendavel = (chave: string) => RELATORIOS_AGENDAVEIS.find((r) => r.chave === chave);
 
@@ -347,9 +363,18 @@ function celula(col: Coluna, v: Linha[string]) {
   if (col.tipo === 'moeda') return brl(Number(v));
   if (col.tipo === 'percentual') return `${brl(Number(v))}%`;
   if (col.tipo === 'inteiro') return num(Number(v));
+  if (col.tipo === 'quantidade') return Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 3 });
   if (col.tipo === 'data') return dataBr(String(v));
   if (col.tipo === 'mes') return mesLongo(String(v));
   return String(v);
+}
+
+/** Valor do destaque como na tela (R$, quantidade, % ou número com o sufixo) */
+function valorDestaque(d: Destaque) {
+  if (d.tipo === 'moeda') return `R$ ${brl(d.valor)}`;
+  if (d.tipo === 'percentual') return `${brl(d.valor)}%`;
+  if (d.tipo === 'quantidade') return `${d.valor.toLocaleString('pt-BR', { maximumFractionDigits: 3 })}${d.sufixo ?? ''}`;
+  return `${num(d.valor)}${d.sufixo ?? ''}`;
 }
 
 /**
@@ -359,12 +384,13 @@ function celula(col: Coluna, v: Linha[string]) {
 function pdfTabela(doc: jsPDF, r: Relatorio, c: Contexto) {
   const L = doc.internal.pageSize.getWidth();
   let y = cabecalho(doc, r.titulo, c, [...r.info, ['Envio automático', 'Agendador de relatórios'], ['Impresso em', agoraBr()]]);
-  // Destaques em até 4 colunas (rótulo cinza em cima, valor em negrito)
+  // Destaques em até 4 colunas (rótulo cinza em cima, valor em negrito e, se houver, o detalhe embaixo)
   if (r.destaques.length) {
     const col = (L - 2 * M) / Math.min(4, r.destaques.length);
+    const altura = r.destaques.some((d) => d.detalhe) ? 38 : 28;
     r.destaques.forEach((d, i) => {
       const cx = M + (i % 4) * col;
-      const cy = y + 4 + Math.floor(i / 4) * 28;
+      const cy = y + 4 + Math.floor(i / 4) * altura;
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(CINZA);
@@ -372,9 +398,15 @@ function pdfTabela(doc: jsPDF, r: Relatorio, c: Contexto) {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10.5);
       doc.setTextColor(TEXTO);
-      doc.text(d.tipo === 'moeda' ? `R$ ${brl(d.valor)}` : `${num(d.valor)}${d.sufixo ?? ''}`, cx, cy + 21);
+      doc.text(valorDestaque(d), cx, cy + 21);
+      if (d.detalhe) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(CINZA);
+        doc.text(d.detalhe, cx, cy + 31, { maxWidth: col - 8 });
+      }
     });
-    y += Math.ceil(r.destaques.length / 4) * 28 + 10;
+    y += Math.ceil(r.destaques.length / 4) * altura + 10;
   }
   if (!r.linhas.length) {
     doc.setFont('helvetica', 'normal');
@@ -425,7 +457,7 @@ function pdfTabela(doc: jsPDF, r: Relatorio, c: Contexto) {
     corpo.push(total);
     estilo.push('total');
   }
-  const direita = (col: Coluna) => col.tipo === 'moeda' || col.tipo === 'inteiro' || col.tipo === 'percentual';
+  const direita = (col: Coluna) => col.tipo === 'moeda' || col.tipo === 'inteiro' || col.tipo === 'quantidade' || col.tipo === 'percentual';
   autoTable(doc, {
     ...estiloTabela,
     startY: y,
@@ -453,8 +485,10 @@ function pdfTabela(doc: jsPDF, r: Relatorio, c: Contexto) {
 export async function gerarRelatorioPdf(trx: Trx, chave: string, c: Contexto): Promise<Buffer> {
   const rel = relatorioAgendavel(chave);
   if (!rel) throw new Error(`Relatório desconhecido: ${chave}`);
-  if (RELATORIOS_FINANCEIROS.some((r) => r.chave === chave)) {
-    const r = await gerarRelatorioFinanceiro(trx, chave, { de: c.de, ate: c.ate }, hojeBrasilia());
+  // Relatórios da base (Análise financeira e Vendas): a mesma função da tela, em tabela
+  const gerar = RELATORIOS_FINANCEIROS.some((r) => r.chave === chave) ? gerarRelatorioFinanceiro : RELATORIOS_VENDAS.some((r) => r.chave === chave) ? gerarRelatorioVendas : null;
+  if (gerar) {
+    const r = await gerar(trx, chave, { de: c.de, ate: c.ate }, hojeBrasilia());
     // Muitas colunas: paisagem
     const doc = novoDoc(r.colunas.length > 7);
     pdfTabela(doc, r, c);

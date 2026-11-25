@@ -2823,6 +2823,175 @@ try {
     assert.equal((await chamar('DELETE', `/relatorios/agendamentos/${ag.corpo.id}`, tokA)).status, 204);
   });
 
+  await passo('ERP: relatórios de Vendas e Curva ABC (PDV + OS concluída com conta a receber, rateio do desconto, clientes, orçamentos)', async () => {
+    type Rel = { linhas: Record<string, string | number | null>[]; destaques: { rotulo: string; valor: number; detalhe?: string }[]; grafico?: { tipo: string } };
+    const rel = async (chave: string, q: string, tok = tokA) => {
+      const r = await chamar('GET', `/relatorios/vendas/${chave}?${q}`, tok);
+      assert.equal(r.status, 200, `${chave}: ${JSON.stringify(r.corpo)}`);
+      return r.corpo as Rel;
+    };
+    const destaque = (r: Rel, rotulo: string) => r.destaques.find((d) => d.rotulo === rotulo)?.valor;
+    const r2 = (v: number) => Math.round(v * 100) / 100;
+    const hoje = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
+    const dia = `de=${hoje}&ate=${hoje}`;
+    const mes = `de=${hoje.slice(0, 7)}-01&ate=${hoje}`;
+    const junho = 'de=2025-06-01&ate=2025-06-30';
+    const eu = ((await chamar('GET', '/usuarios', tokA)).corpo as { id: string; nome: string; voce: boolean }[]).find((u) => u.voce)!;
+    const cliente = async (nome: string) => (await chamar('POST', '/pessoas', tokA, { tipoPessoa: 'juridica', nome, papeis: { cliente: true, fornecedor: false, transportadora: false } })).corpo.id as string;
+    const cli = await cliente('Cliente Vendas');
+    await cliente('Cliente Sem Compra');
+    const produto = async (nome: string, valor: number) => (await chamar('POST', '/produtos', tokA, { nome, valor, unidade: 'Unidade (UN)' })).corpo.id as string;
+    const prodA = await produto('PRODUTO REL A', 10);
+    const prodB = await produto('PRODUTO REL B', 7.5);
+    assert.equal(
+      (await chamar('POST', '/estoque/movimentacoes', tokA, { data: hoje, descricao: 'Estoque do teste de vendas', itens: [{ produtoId: prodA, tipo: 'entrada', quantidade: 10 }, { produtoId: prodB, tipo: 'entrada', quantidade: 10 }] })).status,
+      201,
+    );
+    const antesMes = await rel('total-de-vendas-por-mes', mes);
+
+    // Caixa aberto para as vendas do PDV (fecha no fim, sem diferença)
+    const gaveta = ((await chamar('GET', '/caixa', tokA)).corpo as { contaId: string; valorGaveta: number; sessao: { id: string } | null }[])[0];
+    const sessao = gaveta.sessao?.id ?? ((await chamar('POST', '/caixa/abrir', tokA, { contaId: gaveta.contaId, valor: gaveta.valorGaveta })).corpo as { id: string }).id;
+    const dinheiro = ((await chamar('GET', '/formas-pagamento', tokA)).corpo as { id: string; meioNfe: string; nome: string }[]).find((f) => f.meioNfe === '01')!;
+    const venda = (itens: { produtoId: string; nome: string; quantidade: number; valor: number }[], total: number, extra: Record<string, unknown> = {}) =>
+      chamar('POST', `/caixa/sessoes/${sessao}/vendas-pdv`, tokA, { id: randomUUID(), itens, total, pagamentos: [{ formaPagamentoId: dinheiro.id, nome: dinheiro.nome, valor: total }], cliente: 'CONSUMIDOR NÃO INFORMADO', responsavel: eu.nome, ...extra });
+    // Venda 1: A 2 × 10 + B 1 × 7,50 = 27,50 − 2,50 de desconto = 25,00, para o cliente, vendedor = eu
+    const v1 = await venda(
+      [
+        { produtoId: prodA, nome: 'PRODUTO REL A', quantidade: 2, valor: 10 },
+        { produtoId: prodB, nome: 'PRODUTO REL B', quantidade: 1, valor: 7.5 },
+      ],
+      25,
+      { desconto: 2.5, clienteId: cli, cliente: 'Cliente Vendas', vendedorId: eu.id, vendedor: eu.nome },
+    );
+    assert.equal(v1.status, 201, JSON.stringify(v1.corpo));
+    // Venda 2: A 1 × 10, sem cliente
+    assert.equal((await venda([{ produtoId: prodA, nome: 'PRODUTO REL A', quantidade: 1, valor: 10 }], 10)).status, 201);
+
+    // OS concluída em 10/06/2025 com conta a receber: serviço 120 + A 2 × 10 − 10 de desconto = 130; recebeu 100, 30 vencido
+    const conta = ((await chamar('GET', '/contas-financeiras', tokA)).corpo as { id: string; padrao: boolean }[]).find((c) => c.padrao)!.id;
+    const catRec = ((await chamar('GET', '/categorias-financeiras', tokA)).corpo as { id: string; tipo: string; paiId: string | null }[]).find((c) => c.tipo === 'receita' && c.paiId)!.id;
+    const receita = await chamar('POST', '/lancamentos', tokA, {
+      tipo: 'receita', fornecedorId: cli, competencia: '2025-06-10', descricao: 'OS do teste de vendas', valor: 130, categoriaId: catRec, contaId: conta, origem: 'ordem_servico',
+      parcelas: [
+        { numero: 1, vencimento: '2025-06-10', valor: 100, baixas: [{ data: '2025-06-10', valor: 100, contaId: conta }] },
+        { numero: 2, vencimento: '2025-07-10', valor: 30 },
+      ],
+    });
+    assert.equal(receita.status, 201, JSON.stringify(receita.corpo));
+    const osId = randomUUID();
+    const os = await chamar('PUT', `/ordens-servico/${osId}`, tokA, {
+      id: osId, numero: 0, situacao: 'concluida', clienteId: cli, dataInicio: '2025-06-01', dataConclusao: '2025-06-10', receitaId: receita.corpo.id,
+      servicos: [{ id: 's1', descricao: 'Alinhamento', quantidade: 1, valorUnitario: 120, responsavelId: eu.id }],
+      produtos: [{ id: 'p1', produtoId: prodA, descricao: 'PRODUTO REL A', quantidade: 2, valorUnitario: 10, responsavelId: eu.id }],
+      desconto: 10, descontoTipo: 'valor',
+    });
+    assert.equal(os.status, 200, JSON.stringify(os.corpo));
+    // Orçamentos de junho: um aberto já vencido (validade 12/06/2025) e um aprovado
+    const orcamento = (situacao: string, valor: number) => {
+      const id = randomUUID();
+      return chamar('PUT', `/orcamentos-servico/${id}`, tokA, { id, numero: 0, situacao, clienteId: cli, dataInicio: '2025-06-05', dataPrevista: '2025-06-12', servicos: [{ id: 'x', descricao: 'Revisão', quantidade: 1, valorUnitario: valor }], produtos: [] });
+    };
+    assert.equal((await orcamento('aberto', 150)).status, 200);
+    assert.equal((await orcamento('aprovado', 200)).status, 200);
+
+    // Total por mês: as duas vendas de hoje entram no mês (35 a mais, 2 vendas)
+    const depoisMes = await rel('total-de-vendas-por-mes', mes);
+    assert.equal(r2(destaque(depoisMes, 'Valor líquido')! - destaque(antesMes, 'Valor líquido')!), 35);
+    assert.equal(destaque(depoisMes, 'Vendas')! - destaque(antesMes, 'Vendas')!, 2);
+    const junhoMes = await rel('total-de-vendas-por-mes', junho);
+    assert.deepEqual([destaque(junhoMes, 'Vendas'), destaque(junhoMes, 'Valor bruto'), destaque(junhoMes, 'Descontos'), destaque(junhoMes, 'Valor líquido')], [1, 140, 10, 130]);
+    assert.equal(junhoMes.grafico?.tipo, 'colunas');
+
+    // Relação das vendas: a do cliente com vendedor e valores; a OS com o responsável dos itens
+    const doCliente = (await rel('relacao-detalhada-das-vendas', `${dia}&origem=pdv`)).linhas.filter((l) => l.cliente === 'Cliente Vendas');
+    assert.deepEqual(doCliente.map((l) => [l.origem, l.vendedor, l.bruto, l.desconto, l.liquido]), [['PDV', eu.nome, 27.5, 2.5, 25]]);
+    assert.deepEqual((await rel('relacao-detalhada-das-vendas', `${junho}&origem=os`)).linhas.map((l) => [l.cliente, l.vendedor, l.bruto, l.desconto, l.liquido]), [['Cliente Vendas', eu.nome, 140, 10, 130]]);
+    assert.equal((await rel('relacao-detalhada-das-vendas', `${junho}&origem=pdv`)).linhas.length, 0, 'só PDV: a OS não entra');
+
+    // Produtos vendidos hoje: o desconto da venda 1 rateado (A 1,82 e B 0,68)
+    const prods = (await rel('relacao-detalhada-de-produtos-vendidos', dia)).linhas.filter((l) => String(l.produto).startsWith('PRODUTO REL'));
+    assert.deepEqual(
+      prods.map((l) => [l.produto, l.quantidade, l.bruto, l.desconto, l.liquido]).sort(),
+      [
+        ['PRODUTO REL A', 1, 10, 0, 10],
+        ['PRODUTO REL A', 2, 20, 1.82, 18.18],
+        ['PRODUTO REL B', 1, 7.5, 0.68, 6.82],
+      ].sort(),
+    );
+    // Serviços prestados (junho): o desconto da OS rateado entre serviço e produto (120 de 140)
+    assert.deepEqual((await rel('relacao-detalhada-de-servicos-prestados', junho)).linhas.map((l) => [l.servico, l.responsavel, l.bruto, l.desconto, l.liquido]), [['Alinhamento', eu.nome, 120, 8.57, 111.43]]);
+
+    // Por cliente e por vendedor
+    const porCliente = (await rel('analise-das-vendas-por-cliente', dia)).linhas.filter((l) => l.cliente === 'Cliente Vendas');
+    assert.deepEqual(porCliente.map((l) => [l.item, l.tipo, l.quantidade, l.liquido]), [['PRODUTO REL A', 'Produto', 2, 18.18], ['PRODUTO REL B', 'Produto', 1, 6.82]]);
+    const porVendedor = (await rel('analise-das-vendas-por-vendedor', junho)).linhas;
+    assert.deepEqual(porVendedor.map((l) => [l.vendedor, l.item, l.tipo, l.medio, l.liquido]), [[eu.nome, 'Alinhamento', 'Serviço', 120, 111.43], [eu.nome, 'PRODUTO REL A', 'Produto', 10, 18.57]]);
+
+    // Maiores clientes (hoje): o cliente da venda 1; a venda sem cliente não entra
+    const maiores = await rel('grafico-de-maiores-clientes', dia);
+    assert.deepEqual(maiores.linhas.filter((l) => l.cliente === 'Cliente Vendas').map((l) => [l.vendas, l.produtos, l.servicos, l.liquido, l.ticket]), [[1, 25, 0, 25, 25]]);
+    assert.equal(maiores.grafico?.tipo, 'barras');
+
+    // Clientes sem vendas: última compra hoje (PDV), 2 vendas (PDV + OS) e 155 no total; o outro nunca comprou
+    const semVendas = await rel('clientes-sem-vendas-ha-mais-tempo', '');
+    assert.deepEqual(semVendas.linhas.filter((l) => l.cliente === 'Cliente Vendas').map((l) => [l.ultima, l.dias, l.vendas, l.total]), [[hoje, 0, 2, 155]]);
+    assert.deepEqual(semVendas.linhas.filter((l) => l.cliente === 'Cliente Sem Compra').map((l) => [l.ultima, l.faixa]), [[null, 'Nunca comprou']]);
+    assert.equal(semVendas.linhas.some((l) => l.cliente === 'CONSUMIDOR NÃO INFORMADO'), false, 'sem o consumidor padrão');
+    const clientes = await rel('relacao-de-clientes', '');
+    assert.ok(clientes.linhas.some((l) => l.cliente === 'Cliente Vendas' && l.situacao === 'Ativo'));
+    assert.equal((await rel('relacao-de-clientes', '', tokB)).linhas.some((l) => l.cliente === 'Cliente Vendas'), false, 'outra empresa não vê');
+
+    // Orçamentos de junho: um vencido (aberto com validade passada) e um aprovado; conversão de 50%
+    const orc = await rel('situacao-dos-orcamentos', junho);
+    assert.deepEqual(orc.linhas.map((l) => [l.situacao, l.liquido]).sort(), [['Aprovado', 200], ['Vencido', 150]].sort());
+    assert.deepEqual([destaque(orc, 'Em aberto'), destaque(orc, 'Aprovados e convertidos'), destaque(orc, 'Conversão')], [150, 200, 50]);
+
+    // Situação por cliente e serviço: a parte do serviço (111,43 de 130) no recebido (100) e no vencido (30)
+    assert.deepEqual((await rel('situacao-financeira-por-cliente-e-servico', junho)).linhas.map((l) => [l.cliente, l.servico, l.valor, l.recebido, l.aVencer, l.vencido]), [
+      ['Cliente Vendas', 'Alinhamento', 111.43, 85.72, 0, 25.71],
+    ]);
+
+    // Curva ABC (junho, só a OS): o produto A é o único (classe A, 100%); por quantidade também
+    const abc = await rel('curva-abc', junho);
+    assert.deepEqual(abc.linhas.map((l) => [l.posicao, l.classe, l.produto, l.quantidade, l.valor, l.acumulado]), [[1, 'A', 'PRODUTO REL A', 2, 18.57, 100]]);
+    assert.equal(abc.destaques.find((d) => d.rotulo === 'Classe A')?.detalhe, 'R$ 18,57 · 100,00% do valor');
+    // Hoje (PDV): A (28,18) vem antes de B (6,82) e o acumulado termina em 100%
+    const abcHoje = (await rel('curva-abc', `${dia}&origem=pdv`)).linhas;
+    const posicao = (nome: string) => abcHoje.find((l) => l.produto === nome)!.posicao as number;
+    assert.ok(posicao('PRODUTO REL A') < posicao('PRODUTO REL B'));
+    assert.equal(abcHoje.find((l) => l.produto === 'PRODUTO REL A')!.valor, 28.18);
+    assert.equal(abcHoje.at(-1)!.acumulado, 100);
+    assert.equal((await rel('curva-abc', `${dia}&origem=pdv&criterio=quantidade`)).linhas.find((l) => l.produto === 'PRODUTO REL A')!.quantidade, 3);
+
+    // Período obrigatório e relatório desconhecido; agendador: Vendas também vai em PDF
+    assert.equal((await chamar('GET', '/relatorios/vendas/total-de-vendas-por-mes', tokA)).status, 400);
+    assert.equal((await chamar('GET', `/relatorios/vendas/nao-existe?${dia}`, tokA)).status, 404);
+    const ag = await chamar('POST', '/relatorios/agendamentos', tokA, {
+      nome: 'Vendas do mês',
+      relatorios: [
+        { relatorio: 'curva-abc', tipoPeriodo: 'venda', periodo: 'mes-atual' },
+        { relatorio: 'situacao-dos-orcamentos', tipoPeriodo: 'orcamento', periodo: 'mes-atual' },
+      ],
+      recorrencia: { unidade: 'dia', cada: 1 },
+      horario: '07:00',
+      emails: ['dono@a.com'],
+      mensagem: 'Seguem os relatórios de vendas.',
+    });
+    assert.equal(ag.status, 201, JSON.stringify(ag.corpo));
+    const antes = emailsEmConsole.length;
+    assert.equal((await chamar('POST', `/relatorios/agendamentos/${ag.corpo.id}/enviar`, tokA)).corpo.situacao, 'enviado');
+    const anexos = (emailsEmConsole[antes] as { anexos?: { conteudo: Buffer }[] }).anexos ?? [];
+    assert.ok(anexos.length === 2 && anexos.every((x) => x.conteudo.subarray(0, 4).toString() === '%PDF'), 'dois PDFs');
+    await chamar('DELETE', `/relatorios/agendamentos/${ag.corpo.id}`, tokA);
+
+    // Fecha o caixa aberto para o teste (conferido = o que o sistema calcula)
+    if (!gaveta.sessao) {
+      const s = (await chamar('GET', `/caixa/sessoes/${sessao}`, tokA)).corpo as { sistema: number };
+      assert.equal((await chamar('POST', `/caixa/sessoes/${sessao}/fechar`, tokA, { conferido: s.sistema })).status, 200);
+    }
+  });
+
   await passo('ERP: anexos no bucket privado do R2 (envio, link assinado, exclusão junto com o lançamento)', async () => {
     const { createServer: criarHttp } = await import('node:http');
     const objetos = new Map<string, Buffer>();

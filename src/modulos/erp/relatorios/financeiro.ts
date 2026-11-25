@@ -1,11 +1,30 @@
-import { z } from 'zod';
 import { sql } from 'kysely';
 import type { Trx } from '../../../db/contexto.js';
-import { naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
-import { zData } from '../../../core/http.js';
+import { naoEncontrado } from '../../../core/erros.js';
 import { listarLancamentos } from '../financeiro/lancamentos.js';
 import { hojeBrasilia, somarDias } from './calendario.js';
 import { dataOcorrencia, mesesEntre } from './dre.js';
+import {
+  comparar,
+  dataBr,
+  diasEntre,
+  dividir,
+  exigirPeriodo,
+  lotes,
+  NAO_INFORMADO,
+  num,
+  r2,
+  SEM_AGRUPAR,
+  soma,
+  textoPeriodo,
+  type Coluna,
+  type Ctx,
+  type Destaque,
+  type FiltroRelatorio,
+  type Gerador,
+  type Linha,
+  type Relatorio,
+} from './base.js';
 
 /*
  * Relatórios → Análise financeira, calculados aqui (a tela, a impressão, a exportação e o agendador usam o mesmo
@@ -19,118 +38,16 @@ import { dataOcorrencia, mesesEntre } from './dre.js';
  *  - competência de lançamento recorrente: cada ocorrência no seu mês (como no DRE).
  */
 
-export type TipoColuna = 'texto' | 'data' | 'mes' | 'moeda' | 'inteiro' | 'percentual';
-export interface Coluna {
-  chave: string;
-  titulo: string;
-  tipo: TipoColuna;
-  /** Soma nos subtotais e no total */
-  soma?: boolean;
-}
-export type Valor = string | number | null;
-export type Linha = Record<string, Valor>;
-/** Agrupamento da tabela pela coluna `chave` ('' = sem agrupar); `mes` agrupa a coluna de data pelo mês */
-export interface Agrupamento {
-  chave: string;
-  titulo: string;
-  mes?: boolean;
-}
-export interface Destaque {
-  rotulo: string;
-  valor: number;
-  tipo: 'moeda' | 'inteiro';
-  /** Cor do valor: entrada (receita), saída (despesa) ou alerta (vencido) */
-  tom?: 'entrada' | 'saida' | 'alerta';
-  sufixo?: string;
-}
-export type Grafico =
-  /** Ranking em barras horizontais (uma série) */
-  | { tipo: 'barras'; rotulo: string; valor: string }
-  /** Colunas por período: séries positivas para cima e `negativo` para baixo da linha do zero */
-  | { tipo: 'colunas'; eixo: string; series: { chave: string; titulo: string; negativo?: boolean }[] }
-  /** Linhas por período, uma por série */
-  | { tipo: 'linhas'; eixo: string; series: { chave: string; titulo: string }[] };
-
-export interface Relatorio {
-  chave: string;
-  titulo: string;
-  /** Filtros aplicados (rótulo → valor), para a tela e a impressão */
-  info: [string, string][];
-  colunas: Coluna[];
-  linhas: Linha[];
-  /** O primeiro é o padrão */
-  agrupamentos: Agrupamento[];
-  destaques: Destaque[];
-  grafico?: Grafico;
-  /** Texto quando não há linhas */
-  vazio: string;
-}
-
-/* ============================== Filtros ============================== */
-
-const zDataOpcional = z.preprocess((v) => (v === '' ? undefined : v), zData.optional());
-export const zFiltroFinanceiro = z
-  .object({
-    de: zDataOpcional,
-    ate: zDataOpcional,
-    /** Data que cai no período (só nos relatórios que deixam escolher) */
-    data: z.enum(['competencia', 'vencimento', 'pagamento']).optional(),
-    tipo: z.enum(['ambos', 'receita', 'despesa']).optional(),
-    situacao: z.enum(['todos', 'realizados', 'previstos']).optional(),
-  })
-  .refine((f) => !f.de || !f.ate || f.de <= f.ate, { message: 'A data inicial é maior que a final', path: ['de'] });
-export type FiltroFinanceiro = z.infer<typeof zFiltroFinanceiro>;
-
 type TipoLanc = 'receita' | 'despesa';
-type Ctx = { trx: Trx; f: FiltroFinanceiro; hoje: string };
 
-/* ============================== Utilitários ============================== */
-
-const r2 = (v: number) => Math.round(v * 100) / 100;
-const num = (v: unknown) => Number(v ?? 0) || 0;
-const dataBr = (iso: string) => iso.slice(0, 10).split('-').reverse().join('/');
-const diasEntre = (de: string, ate: string) => Math.round((Date.parse(`${ate}T00:00:00Z`) - Date.parse(`${de}T00:00:00Z`)) / 86_400_000);
-const comparar = (a: string, b: string) => a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' });
-
-const SEM_AGRUPAR: Agrupamento = { chave: '', titulo: 'Sem agrupar' };
 const SEM_CATEGORIA = 'Sem categoria';
 const SEM_CENTRO = 'Sem centro de custo';
-const NAO_INFORMADO = 'Não informado';
 const RATEIO = 'Rateio (várias categorias)';
-
-function textoPeriodo(f: FiltroFinanceiro) {
-  if (f.de && f.ate) return `${dataBr(f.de)} a ${dataBr(f.ate)}`;
-  if (f.de) return `A partir de ${dataBr(f.de)}`;
-  if (f.ate) return `Até ${dataBr(f.ate)}`;
-  return 'Todo o período';
-}
-
-function exigirPeriodo(f: FiltroFinanceiro) {
-  if (!f.de || !f.ate) throw requisicaoInvalida('Escolha o período do relatório', { de: 'Campo obrigatório' });
-  return { de: f.de, ate: f.ate };
-}
-
-/** Divide `valor` pelos pesos; os centavos que sobram vão para a última parte (a soma bate com o valor) */
-function dividir(valor: number, pesos: number[]): number[] {
-  if (pesos.length <= 1) return [r2(valor)];
-  const partes = pesos.map((p) => r2(valor * p));
-  partes[partes.length - 1] = r2(partes[partes.length - 1] + r2(valor - partes.reduce((s, v) => s + v, 0)));
-  return partes;
-}
 
 /** "Descrição (2/3)" quando o lançamento tem mais de uma parcela */
 function rotuloParcela(x: { descricao: string; descricaoParcela?: string | null; numero: number; totalParcelas: number }) {
   const base = x.descricaoParcela || x.descricao;
   return x.totalParcelas > 1 ? `${base} (${x.numero}/${x.totalParcelas})` : base;
-}
-
-const soma = (linhas: Linha[], chave: string) => r2(linhas.reduce((s, l) => s + num(l[chave]), 0));
-
-/** Ids em lotes (listas muito grandes no IN) */
-function lotes<T>(lista: T[], tamanho = 1000): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < lista.length; i += tamanho) out.push(lista.slice(i, i + tamanho));
-  return out;
 }
 
 /* ============================== Nomes ============================== */
@@ -209,7 +126,7 @@ function partes(l: BaseLanc, rateios: Map<string, Rateio[]>): Parte[] {
   return rs.map((r) => ({ categoriaId: r.categoriaId, centroId: r.centroId, peso: total > 0 ? r.valor / total : 1 / rs.length }));
 }
 
-interface ParcelaInfo extends BaseLanc {
+export interface ParcelaInfo extends BaseLanc {
   tipo: TipoLanc;
   pessoaId: string | null;
   descricao: string;
@@ -229,7 +146,7 @@ interface ParcelaInfo extends BaseLanc {
  * Parcelas com o total baixado. Filtros: tipo, vencimento no período, só as em aberto vencidas antes de uma data
  * (inadimplentes) ou só as de alguns lançamentos.
  */
-async function carregarParcelas(
+export async function carregarParcelas(
   trx: Trx,
   f: { tipo?: TipoLanc; de?: string; ate?: string; vencidasEmAbertoAntes?: string; lancamentoIds?: string[] },
 ): Promise<ParcelaInfo[]> {
@@ -296,7 +213,7 @@ async function carregarParcelas(
 }
 
 /** Situação da parcela hoje */
-function saldoParcela(p: ParcelaInfo, hoje: string) {
+export function saldoParcela(p: ParcelaInfo, hoje: string) {
   const aberto = r2(Math.max(0, p.valor - p.baixado - p.perda));
   const vencida = aberto > 0.004 && p.vencimento < hoje;
   const situacao = aberto > 0.004 ? (vencida ? 'Vencido' : 'A vencer') : p.perda > 0.004 ? 'Perda' : p.tipo === 'receita' ? 'Recebido' : 'Pago';
@@ -1221,7 +1138,6 @@ async function situacaoPorVendedor(c: Ctx, chave: string, titulo: string): Promi
 
 /* ============================== Catálogo ============================== */
 
-type Gerador = (c: Ctx, chave: string, titulo: string) => Promise<Relatorio>;
 
 /** Os relatórios da Análise financeira (chave = endereço da tela; título = nome no catálogo) */
 export const RELATORIOS_FINANCEIROS: { chave: string; titulo: string; gerar: Gerador }[] = [
@@ -1243,7 +1159,7 @@ export const RELATORIOS_FINANCEIROS: { chave: string; titulo: string; gerar: Ger
 ];
 
 /** Gera o relatório `chave` com os filtros (hoje = data de Brasília, para vencido/a vencer) */
-export async function gerarRelatorioFinanceiro(trx: Trx, chave: string, f: FiltroFinanceiro, hoje = hojeBrasilia()): Promise<Relatorio> {
+export async function gerarRelatorioFinanceiro(trx: Trx, chave: string, f: FiltroRelatorio, hoje = hojeBrasilia()): Promise<Relatorio> {
   const def = RELATORIOS_FINANCEIROS.find((r) => r.chave === chave);
   if (!def) throw naoEncontrado('Relatório não encontrado');
   return def.gerar({ trx, f, hoje }, def.chave, def.titulo);

@@ -18,6 +18,7 @@ import { zFiltroRelatorio } from './base.js';
 import { gerarRelatorioFinanceiro } from './financeiro.js';
 import { gerarRelatorioVendas } from './vendas.js';
 import { gerarRelatorioCompras } from './compras.js';
+import { gerarRelatorioEstoque } from './estoque.js';
 
 /** /api/relatorios — agendador de relatórios (envio por e-mail em PDF) */
 export const relatoriosRotas = Router();
@@ -62,6 +63,14 @@ relatoriosRotas.get('/compras/:chave', async (req, res) => {
   const f = validar(zFiltroRelatorio, req.query);
   usuario(req);
   res.json(await noTenant(req, (trx) => gerarRelatorioCompras(trx, chave, f)));
+});
+
+// GET /api/relatorios/estoque/:chave → relatório de Estoque (posição de hoje), mesmo formato
+relatoriosRotas.get('/estoque/:chave', async (req, res) => {
+  const chave = validar(z.string().max(80), req.params.chave);
+  const f = validar(zFiltroRelatorio, req.query);
+  usuario(req);
+  res.json(await noTenant(req, (trx) => gerarRelatorioEstoque(trx, chave, f)));
 });
 
 // GET /api/relatorios/agendamentos → os agendamentos do usuário (administrador: todos)

@@ -3087,6 +3087,67 @@ try {
     await chamar('DELETE', `/relatorios/agendamentos/${ag.corpo.id}`, tokA);
   });
 
+  await passo('ERP: posição de estoque (saldo de hoje, mínimo/máximo, situação, valor pelo custo médio; variação por linha; kit e sem controle fora)', async () => {
+    type Rel = { linhas: Record<string, string | number | null>[]; destaques: { rotulo: string; valor: number }[]; grafico?: { tipo: string; linhas?: Record<string, string | number>[] } };
+    const rel = async (tok = tokA) => {
+      const r = await chamar('GET', '/relatorios/estoque/posicao-de-estoque', tok);
+      assert.equal(r.status, 200, JSON.stringify(r.corpo));
+      return r.corpo as Rel;
+    };
+    const produto = async (corpo: Record<string, unknown>) => {
+      const r = await chamar('POST', '/produtos', tokA, { unidade: 'Unidade (UN)', ...corpo });
+      assert.equal(r.status, 201, JSON.stringify(r.corpo));
+      return r.corpo as { id: string; grade?: { id: string; combinacao: string[] }[] };
+    };
+    const abaixo = await produto({ nome: 'POS ABAIXO', valor: 15, estoqueMinimo: 5, estoqueMaximo: 20 });
+    const acima = await produto({ nome: 'POS ACIMA', valor: 4, estoqueMaximo: 10 });
+    await produto({ nome: 'POS ZERADO', valor: 9 });
+    const negativo = await produto({ nome: 'POS NEGATIVO', valor: 7 });
+    await produto({ nome: 'POS SEM CONTROLE', valor: 5, controlaEstoque: false });
+    const inativo = await produto({ nome: 'POS INATIVO', valor: 3 });
+    const volt = (await chamar('POST', '/estoque/variacoes', tokA, { descricao: 'Voltagem POS', opcoes: [{ nome: '110V' }, { nome: '220V' }] })).corpo as { id: string; opcoes: { id: string; nome: string }[] };
+    const opcao = (nome: string) => volt.opcoes.find((o) => o.nome === nome)!.id;
+    const variacao = await produto({
+      nome: 'POS VARIACAO', formato: 'variacao', valor: 50,
+      variacoes: [{ variacaoId: volt.id, opcoes: [opcao('110V'), opcao('220V')] }],
+      grade: [{ combinacao: [opcao('110V')], valor: 50, estoque: 0 }, { combinacao: [opcao('220V')], valor: 55, estoque: 0 }],
+    });
+    const linha110 = variacao.grade!.find((g) => g.combinacao[0] === opcao('110V'))!.id;
+    // Saldos e custo médio (o que a compra e a movimentação fariam)
+    const saldos = await chamar('POST', '/produtos/saldos', tokA, [
+      { id: abaixo.id, estoque: 3, custoMedio: 10 },
+      { id: acima.id, estoque: 15, custoMedio: 2 },
+      { id: negativo.id, estoque: -2, custoMedio: 5 },
+      { id: inativo.id, estoque: 4, custoMedio: 1 },
+      { id: variacao.id, gradeId: linha110, estoque: 4, custoMedio: 20 },
+    ]);
+    assert.equal(saldos.status, 200, JSON.stringify(saldos.corpo));
+    assert.equal((await chamar('POST', '/produtos/ativo', tokA, { ids: [inativo.id], ativo: false })).status, 204);
+
+    const r = await rel();
+    const minhas = r.linhas.filter((l) => String(l.produto).startsWith('POS '));
+    assert.deepEqual(
+      minhas.map((l) => [l.produto, l.unidade, l.estoque, l.minimo, l.maximo, l.situacao, l.custo, l.valorCusto, l.valorVenda]),
+      [
+        ['POS ABAIXO', 'UN', 3, 5, 20, 'Abaixo do mínimo', 10, 30, 45],
+        ['POS ACIMA', 'UN', 15, null, 10, 'Acima do máximo', 2, 30, 60],
+        ['POS INATIVO (inativo)', 'UN', 4, null, null, 'Normal', 1, 4, 12],
+        ['POS NEGATIVO', 'UN', -2, null, null, 'Negativo', 5, 0, 0],
+        ['POS VARIACAO - 110V', 'UN', 4, null, null, 'Normal', 20, 80, 200],
+        ['POS VARIACAO - 220V', 'UN', 0, null, null, 'Sem estoque', null, 0, 0],
+        ['POS ZERADO', 'UN', 0, null, null, 'Sem estoque', null, 0, 0],
+      ],
+      'sem controle de estoque fica de fora; negativo não vale nada',
+    );
+    assert.ok(r.destaques.find((d) => d.rotulo === 'Abaixo do mínimo')!.valor >= 1);
+    assert.equal(r.grafico?.tipo, 'barras');
+    assert.ok((r.grafico?.linhas ?? []).every((l) => Number(l.valorCusto) > 0), 'gráfico por categoria só com valor');
+    // Produto sem saldo e inativo some; outra empresa não vê
+    assert.equal((await chamar('POST', '/produtos/ativo', tokA, { ids: [inativo.id], ativo: true })).status, 204);
+    assert.equal((await rel(tokB)).linhas.some((l) => String(l.produto).startsWith('POS ')), false);
+    assert.equal((await chamar('GET', '/relatorios/estoque/nao-existe', tokA)).status, 404);
+  });
+
   await passo('ERP: anexos no bucket privado do R2 (envio, link assinado, exclusão junto com o lançamento)', async () => {
     const { createServer: criarHttp } = await import('node:http');
     const objetos = new Map<string, Buffer>();

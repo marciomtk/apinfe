@@ -848,6 +848,32 @@ export interface ConfiguracaoNotasTabela extends ColunasTenant {
   nfe: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
   nfce: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
   nfceCscCifrado: ColumnType<string | null, string | null | undefined, string | null>;
+  /** NFS-e: ambiente, série, último número da DPS por ambiente, regimes, serviço e alíquota padrão (null = não configurada) */
+  nfse: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
+}
+
+/** NFS-e (padrão nacional): rascunho → emitida na Sefin Nacional (autorizada ou rejeitada) → cancelada */
+export interface NfseTabela extends ColunasTenant {
+  /** 1 = produção, 2 = homologação (produção restrita) */
+  ambiente: number;
+  situacao: Generated<'rascunho' | 'processando' | 'autorizada' | 'rejeitada' | 'cancelada'>;
+  serie: string | null;
+  numeroDps: ColumnType<string | null, number | string | null | undefined, number | string | null>;
+  dataCompetencia: Data;
+  clienteId: string | null;
+  clienteNome: Generated<string>;
+  ordemServicoId: string | null;
+  valor: ColumnType<string, number | string | undefined, number | string>;
+  /** jsonb: grave com JSON.stringify */
+  dados: ColumnType<Record<string, unknown>, string | undefined, string>;
+  chaveAcesso: string | null;
+  numeroNfse: string | null;
+  dataEmissao: Date | null;
+  dataAutorizacao: Date | null;
+  xmlDps: string | null;
+  xmlNfse: string | null;
+  xmlCancelamento: string | null;
+  mensagens: ColumnType<{ codigo: string; descricao: string; complemento?: string; tipo?: 'erro' | 'alerta' }[], string | undefined, string>;
 }
 
 /** Integração instalada na Loja de aplicativos (uma linha por aplicativo da empresa) */
@@ -1133,6 +1159,7 @@ export interface Banco {
   estoqueProdutoGrade: EstoqueProdutoGradeTabela;
   estoqueMovimentacoes: EstoqueMovimentacoesTabela;
   estoqueExtrato: EstoqueExtratoTabela;
+  nfse: NfseTabela;
   etiquetaModelos: EtiquetaModelosTabela;
   lancamentos: LancamentosTabela;
   lancamentoRateios: LancamentoRateiosTabela;

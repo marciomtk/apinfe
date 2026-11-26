@@ -5,9 +5,10 @@ import { cifrar } from '../../../core/cifra.js';
 import { requisicaoInvalida } from '../../../core/erros.js';
 import { noTenant, validar } from '../../../core/http.js';
 import type { Trx } from '../../../db/contexto.js';
+import { zConfigNfse } from '../nfse/configuracao.js';
 
 /**
- * /api/configuracao-notas — configuração de emissão de NF-e e NFC-e da empresa logada.
+ * /api/configuracao-notas — configuração de emissão de NF-e, NFC-e e NFS-e da empresa logada.
  * Todos leem (o PDV confere se falta algo); só o administrador altera. O CSC da NFC-e nunca volta: a resposta
  * diz apenas se ele já foi informado (cscConfigurado).
  */
@@ -32,14 +33,16 @@ const zNfce = z
 type Nfce = { jaEmite: boolean; idCsc: string; serie: string; ultimoNumero: string };
 
 async function ler(trx: Trx) {
-  const c = await trx.selectFrom('configuracaoNotas').select(['nfe', 'nfce', 'nfceCscCifrado']).executeTakeFirst();
+  const c = await trx.selectFrom('configuracaoNotas').select(['nfe', 'nfce', 'nfceCscCifrado', 'nfse']).executeTakeFirst();
+  const nfse = c?.nfse ? zConfigNfse.safeParse(c.nfse) : null;
   return {
+    nfse: nfse?.success ? nfse.data : null,
     nfe: (c?.nfe as { jaEmitiu: boolean; serie: string; ultimoNumero: string } | null) ?? null,
     nfce: c?.nfce ? { ...(c.nfce as Nfce), cscConfigurado: !!c.nfceCscCifrado } : null,
   };
 }
 
-async function gravar(trx: Trx, valores: { nfe?: string; nfce?: string; nfceCscCifrado?: string }) {
+async function gravar(trx: Trx, valores: { nfe?: string; nfce?: string; nfceCscCifrado?: string; nfse?: string }) {
   await trx
     .insertInto('configuracaoNotas')
     .values(valores)
@@ -68,6 +71,18 @@ configuracaoNotasRotas.put('/nfce', exigirAdministrador, async (req, res) => {
       const atual = await trx.selectFrom('configuracaoNotas').select('nfceCscCifrado').executeTakeFirst();
       if (!csc && !atual?.nfceCscCifrado) throw requisicaoInvalida('Informe o CSC', { csc: 'Campo obrigatório' });
       await gravar(trx, { nfce: JSON.stringify(d), ...(csc ? { nfceCscCifrado: cifrar(csc) } : {}) });
+      return ler(trx);
+    }),
+  );
+});
+
+/** NFS-e: o último número da DPS de homologação é do sistema (o painel não mexe): mantém o gravado */
+configuracaoNotasRotas.put('/nfse', exigirAdministrador, async (req, res) => {
+  const d = validar(zConfigNfse, req.body);
+  res.json(
+    await noTenant(req, async (trx) => {
+      const atual = (await ler(trx)).nfse;
+      await gravar(trx, { nfse: JSON.stringify({ ...d, ultimoNumeroHomologacao: atual?.ultimoNumeroHomologacao ?? '0' }) });
       return ler(trx);
     }),
   );

@@ -1,7 +1,7 @@
-import { createHash, createSign } from 'node:crypto';
 import https from 'node:https';
 import zlib from 'node:zlib';
 import { ErroApi } from '../../../core/erros.js';
+import { assinaturaXml, escaparXml } from '../../../core/xmldsig.js';
 import { tagXml } from '../../../util.js';
 
 /*
@@ -98,15 +98,11 @@ export const EVENTOS_MANIFESTACAO = {
 } as const;
 export type TipoManifestacao = keyof typeof EVENTOS_MANIFESTACAO;
 
-/** Texto em XML (e na forma canônica, que escapa igual): & < > */
-const escaparXml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
 /** Ciência da Operação em até 20 chaves: devolve cStat/xMotivo de cada uma */
 export const manifestarCiencia = (pem: Pem, cnpj: string, chaves: string[]) => manifestar(pem, cnpj, chaves, '210210');
 
 /** Evento de manifestação em até 20 chaves (a Operação não Realizada exige justificativa de 15 a 255 caracteres) */
 export async function manifestar(pem: Pem, cnpj: string, chaves: string[], tipo: TipoManifestacao, justificativa = '') {
-  const certB64 = pem.cert.match(/-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----/)?.[1].replace(/\s/g, '') ?? '';
   const dh = dataHoraBrasilia();
   const xJust = tipo === '210240' ? `<xJust>${escaparXml(justificativa.replace(/\s+/g, ' ').trim())}</xJust>` : '';
   const eventos = chaves.map((chave) => {
@@ -117,7 +113,7 @@ export async function manifestar(pem: Pem, cnpj: string, chaves: string[], tipo:
       `<detEvento versao="1.00"><descEvento>${EVENTOS_MANIFESTACAO[tipo]}</descEvento>${xJust}</detEvento>`;
     // Forma canônica (C14N) do infEvento: herda o namespace da NF-e, declarado antes dos atributos
     const canonico = `<infEvento xmlns="${NS_NFE}" Id="${id}">${conteudo}</infEvento>`;
-    return `<evento versao="1.00"><infEvento Id="${id}">${conteudo}</infEvento>${assinatura(id, canonico, pem.key, certB64)}</evento>`;
+    return `<evento versao="1.00"><infEvento Id="${id}">${conteudo}</infEvento>${assinaturaXml(id, canonico, pem.key, pem.cert)}</evento>`;
   });
   const dados = `<envEvento xmlns="${NS_NFE}" versao="1.00"><idLote>${String(Date.now()).slice(-15)}</idLote>${eventos.join('')}</envEvento>`;
   const ns = 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4';
@@ -131,21 +127,3 @@ export async function manifestar(pem: Pem, cnpj: string, chaves: string[], tipo:
   const lote = { cStat: tagXml(ret, 'cStat') ?? '', xMotivo: tagXml(ret, 'xMotivo') ?? '' };
   return chaves.map((chave) => ({ chave, ...(porChave.get(chave) ?? lote) }));
 }
-
-function assinatura(id: string, canonico: string, chave: string, certB64: string) {
-  const ds = 'http://www.w3.org/2000/09/xmldsig#';
-  const digest = sha1(canonico);
-  const signedInfo =
-    `<SignedInfo xmlns="${ds}">` +
-    '<CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"></CanonicalizationMethod>' +
-    '<SignatureMethod Algorithm="http://www.w3.org/2000/09/xmldsig#rsa-sha1"></SignatureMethod>' +
-    `<Reference URI="#${id}"><Transforms>` +
-    '<Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"></Transform>' +
-    '<Transform Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"></Transform>' +
-    '</Transforms><DigestMethod Algorithm="http://www.w3.org/2000/09/xmldsig#sha1"></DigestMethod>' +
-    `<DigestValue>${digest}</DigestValue></Reference></SignedInfo>`;
-  const valor = createSign('RSA-SHA1').update(signedInfo).sign(chave, 'base64');
-  return `<Signature xmlns="${ds}">${signedInfo}<SignatureValue>${valor}</SignatureValue><KeyInfo><X509Data><X509Certificate>${certB64}</X509Certificate></X509Data></KeyInfo></Signature>`;
-}
-
-const sha1 = (texto: string) => createHash('sha1').update(texto, 'utf8').digest('base64');

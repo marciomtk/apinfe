@@ -26,6 +26,7 @@ import { integracoesRotas } from './modulos/erp/integracoes/rotas.js';
 import { perifericosRotas } from './modulos/erp/perifericos/rotas.js';
 import { pixRotas } from './modulos/erp/pix/rotas.js';
 import { notasRecebidasRotas } from './modulos/erp/notasRecebidas/rotas.js';
+import { nfseRotas } from './modulos/erp/nfse/rotas.js';
 import { usuariosRotas } from './modulos/erp/usuarios/rotas.js';
 import { tabelasFiscaisErpRotas } from './modulos/erp/tabelasFiscais/rotas.js';
 import { gruposTributariosRotas } from './modulos/erp/gruposTributarios/rotas.js';
@@ -117,6 +118,7 @@ export function criarApp(opcoes: { rotasFiscais?: Router } = {}) {
   erp.use('/perifericos', perifericosRotas);
   erp.use('/pix', pixRotas);
   erp.use('/notas-recebidas', notasRecebidasRotas);
+  erp.use('/nfse', nfseRotas);
   erp.use('/usuarios', usuariosRotas);
   erp.use('/tabelas-fiscais', tabelasFiscaisErpRotas);
   erp.use('/grupos-tributarios', gruposTributariosRotas);

@@ -2401,7 +2401,7 @@ try {
 
   await passo('ERP: configuração de emissão de NF-e e NFC-e na API (CSC cifrado, só o administrador altera)', async () => {
     const ler = async (tok = tokA) => (await chamar('GET', '/configuracao-notas', tok)).corpo;
-    assert.deepEqual(await ler(), { nfe: null, nfce: null }, 'empresa nova sem configuração');
+    assert.deepEqual(await ler(), { nfe: null, nfce: null, nfse: null }, 'empresa nova sem configuração');
     assert.equal((await chamar('PUT', '/configuracao-notas/nfce', tokA, { idCsc: '1', csc: '' })).status, 400, 'CSC obrigatório na primeira vez');
     const nfce = await chamar('PUT', '/configuracao-notas/nfce', tokA, { jaEmite: false, idCsc: '000001', csc: 'TOKEN-SECRETO' });
     assert.equal(nfce.status, 200, JSON.stringify(nfce.corpo));
@@ -2416,7 +2416,7 @@ try {
     assert.equal(imp.nfce.idCsc, '000002');
     assert.equal(imp.nfe.ultimoNumero, '10');
     // Outra empresa: importa a dela
-    assert.deepEqual(await ler(tokB), { nfe: null, nfce: null }, 'por empresa');
+    assert.deepEqual(await ler(tokB), { nfe: null, nfce: null, nfse: null }, 'por empresa');
     const impB = (await chamar('POST', '/configuracao-notas/importar', tokB, { nfce: { jaEmite: false, idCsc: '7', csc: 'B' } })).corpo;
     assert.equal(impB.nfce.idCsc, '7');
     assert.equal(impB.nfe, null);
@@ -4485,6 +4485,318 @@ try {
     } finally {
       mp.close();
       env.MERCADOPAGO_URL = urlOriginal;
+    }
+  });
+
+  await passo('ERP: NFS-e (configuração, rascunho, emissão na Sefin simulada, rejeição, falha de comunicação, numeração repetida, cancelamento, homologação)', async () => {
+    const http = await import('node:http');
+    const zlib = await import('node:zlib');
+    const crypto = await import('node:crypto');
+    const fs = await import('node:fs');
+    const { comPlataforma } = await import('../db/contexto.js');
+    const forge = (await import('node-forge')).default;
+    const pastaXml = process.env.TESTE_NFSE_XML_DIR;
+    const guardar = (nome: string, xml: string) => pastaXml && fs.writeFileSync(`${pastaXml}/${nome}.xml`, xml);
+
+    // Sefin Nacional + ADN simulados: conferem gzip/base64 e a assinatura e devolvem a NFS-e (com a DPS dentro)
+    const dps = new Map<string, { chave: string; xml: string }>();
+    const recebidas: string[] = [];
+    const eventos: string[] = [];
+    let falharProxima = false;
+    let nNfse = 0;
+    const tag = (xml: string, t: string) => xml.match(new RegExp(`<${t}>([^<]*)</${t}>`))?.[1] ?? '';
+    const conferirAssinatura = (xml: string, elemento: string) => {
+      const id = xml.match(new RegExp(`<${elemento} Id="([^"]+)"`))![1];
+      const canonico = xml
+        .match(new RegExp(`<${elemento} Id="[^"]+">[\\s\\S]*</${elemento}>`))![0]
+        .replace(`<${elemento} `, `<${elemento} xmlns="http://www.sped.fazenda.gov.br/nfse" `);
+      assert.equal(tag(xml, 'DigestValue'), crypto.createHash('sha1').update(canonico, 'utf8').digest('base64'), 'digest do elemento assinado');
+      assert.ok(xml.includes(`URI="#${id}"`));
+      const signedInfo = xml.match(/<SignedInfo[\s\S]*<\/SignedInfo>/)![0];
+      const certPem = `-----BEGIN CERTIFICATE-----\n${tag(xml, 'X509Certificate')}\n-----END CERTIFICATE-----`;
+      assert.ok(crypto.verify('RSA-SHA1', Buffer.from(signedInfo), certPem, Buffer.from(tag(xml, 'SignatureValue'), 'base64')), 'assinatura RSA confere');
+      return id;
+    };
+    const nfseDe = (idDps: string, xmlDps: string) => {
+      nNfse++;
+      const chave = `${idDps.slice(3, 10)}2${idDps.slice(11, 25)}${String(nNfse).padStart(13, '0')}2611${String(nNfse).padStart(9, '0')}0`.slice(0, 50).padEnd(50, '0');
+      const corpoDps = xmlDps.replace(/^<\?xml[^>]*\?>/, '');
+      const xml = `<?xml version="1.0" encoding="UTF-8"?><NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01"><infNFSe Id="NFS${chave}"><nNFSe>${nNfse}</nNFSe><dhProc>2026-11-26T10:00:00-03:00</dhProc>${corpoDps}</infNFSe></NFSe>`;
+      return { chave, xml };
+    };
+    const responder = (res: import('node:http').ServerResponse, status: number, corpo: unknown) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(corpo));
+    };
+    const gz = (x: string) => zlib.gzipSync(Buffer.from(x)).toString('base64');
+    const sefin = http
+      .createServer((req, res) => {
+        let corpo = '';
+        req.on('data', (p) => (corpo += p));
+        req.on('end', () => {
+          const url = req.url ?? '';
+          if (req.method === 'POST' && url === '/SefinNacional/nfse') {
+            const xml = zlib.gunzipSync(Buffer.from(JSON.parse(corpo).dpsXmlGZipB64, 'base64')).toString('utf8');
+            recebidas.push(xml);
+            const id = conferirAssinatura(xml, 'infDPS');
+            if (xml.includes('REJEITAR'))
+              return responder(res, 400, { tipoAmbiente: 2, idDPS: id, erros: [{ Codigo: 'E0310', Descricao: 'Código de tributação nacional inexistente', Complemento: 'cTribNac' }] });
+            if (dps.has(id)) return responder(res, 400, { erros: [{ codigo: 'E0008', descricao: 'DPS já foi processada e gerou uma NFS-e' }] });
+            const n = nfseDe(id, xml);
+            dps.set(id, n);
+            if (falharProxima) {
+              falharProxima = false;
+              return req.socket.destroy();
+            }
+            return responder(res, 201, { tipoAmbiente: 2, chaveAcesso: n.chave, nfseXmlGZipB64: gz(n.xml), alertas: [] });
+          }
+          const mDps = url.match(/^\/SefinNacional\/dps\/(DPS\w+)$/);
+          if (req.method === 'GET' && mDps) return dps.has(mDps[1]) ? responder(res, 200, { chaveAcesso: dps.get(mDps[1])!.chave }) : responder(res, 404, { erro: 'não encontrada' });
+          const mNfse = url.match(/^\/SefinNacional\/nfse\/(\w{50})$/);
+          if (req.method === 'GET' && mNfse) {
+            const n = [...dps.values()].find((x) => x.chave === mNfse[1]);
+            return n ? responder(res, 200, { nfseXmlGZipB64: gz(n.xml) }) : responder(res, 404, {});
+          }
+          const mEvt = url.match(/^\/SefinNacional\/nfse\/(\w{50})\/eventos$/);
+          if (req.method === 'POST' && mEvt) {
+            const xml = zlib.gunzipSync(Buffer.from(JSON.parse(corpo).pedidoRegistroEventoXmlGZipB64, 'base64')).toString('utf8');
+            eventos.push(xml);
+            conferirAssinatura(xml, 'infPedReg');
+            return responder(res, 201, { eventoXmlGZipB64: gz(`<evento>${xml.replace(/^<\?xml[^>]*\?>/, '')}</evento>`) });
+          }
+          if (req.method === 'GET' && /^\/adn\/danfse\/\w{50}$/.test(url)) {
+            res.writeHead(200, { 'content-type': 'application/pdf' });
+            return res.end('%PDF-1.4 DANFSe de teste');
+          }
+          responder(res, 404, { erro: `rota simulada inexistente: ${req.method} ${url}` });
+        });
+      })
+      .listen(0);
+    await new Promise((r) => sefin.once('listening', r));
+    const porta = (sefin.address() as AddressInfo).port;
+    process.env.NFSE_URL_SEFIN_HOMOLOGACAO = `http://127.0.0.1:${porta}/SefinNacional`;
+    process.env.NFSE_URL_ADN_HOMOLOGACAO = `http://127.0.0.1:${porta}/adn`;
+    process.env.NFSE_URL_SEFIN_PRODUCAO = `http://127.0.0.1:${porta}/SefinNacional`;
+    try {
+      // Empresa A vende serviço (Simples ME/EPP), com um certificado A1 de novo
+      assert.equal((await chamar('GET', '/empresa', tokA)).corpo.regime, 'simples');
+      await comPlataforma(undefined, (trx) => trx.updateTable('tenants').set({ vendeServico: true }).where('documento', '=', '11222333000181').execute());
+      const chaves = forge.pki.rsa.generateKeyPair(1024);
+      const cert = forge.pki.createCertificate();
+      cert.publicKey = chaves.publicKey;
+      cert.serialNumber = '02';
+      cert.validity.notBefore = new Date(Date.now() - 86_400_000);
+      cert.validity.notAfter = new Date(Date.now() + 86_400_000 * 30);
+      cert.setSubject([{ name: 'commonName', value: 'EMPRESA A LTDA:11222333000181' }]);
+      cert.setIssuer([{ name: 'commonName', value: 'EMPRESA A LTDA:11222333000181' }]);
+      cert.sign(chaves.privateKey);
+      const pfx = Buffer.from(forge.asn1.toDer(forge.pkcs12.toPkcs12Asn1(chaves.privateKey, [cert], 'nfse123', { algorithm: '3des' })).getBytes(), 'binary').toString('base64');
+      const certOk = await chamar('PUT', '/certificado', tokA, { nome: 'a.pfx', arquivo: pfx, senha: 'nfse123' });
+      assert.equal(certOk.status, 200, JSON.stringify(certOk.corpo));
+
+      // Sem configuração: rascunho pode, emitir não
+      assert.equal((await chamar('GET', '/configuracao-notas', tokA)).corpo.nfse, null);
+      const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+      const dados = (extra: Record<string, unknown> = {}) => ({ cTribNac: '140101', descricao: 'Revisão do veículo', valor: 150, aliquotaIss: null, ...extra });
+      const r1 = await chamar('POST', '/nfse', tokA, { dataCompetencia: hoje, dados: dados() });
+      assert.equal(r1.status, 200, JSON.stringify(r1.corpo));
+      assert.equal(r1.corpo.situacao, 'rascunho');
+      assert.equal(r1.corpo.ambiente, 'homologacao');
+      const semConfig = await chamar('POST', `/nfse/${r1.corpo.id}/emitir`, tokA);
+      assert.equal(semConfig.status, 400);
+      assert.match(semConfig.corpo.erro, /Configure a emissão de NFS-e/);
+
+      // Configuração (o último número de homologação não vem do painel)
+      const cfg = {
+        ambiente: 'homologacao', serie: '1', ultimoNumeroProducao: '41', ultimoNumeroHomologacao: '999', inscricaoMunicipal: '12.345-6',
+        regApTribSN: '1', regEspTrib: '0', cTribNac: '140101', cTribMun: '', cNBS: '', aliquotaIss: 2, tributosSimples: 6,
+      };
+      assert.equal((await chamar('PUT', '/configuracao-notas/nfse', tokA, { ...cfg, serie: '90000' })).status, 400, 'série acima de 89999');
+      const salva = await chamar('PUT', '/configuracao-notas/nfse', tokA, cfg);
+      assert.equal(salva.status, 200, JSON.stringify(salva.corpo));
+      assert.equal(salva.corpo.nfse.ultimoNumeroHomologacao, '0', 'o painel não muda a numeração de homologação');
+      assert.equal(salva.corpo.nfse.aliquotaIss, 2);
+
+      // Validações antes de enviar
+      const zerada = await chamar('POST', '/nfse', tokA, { dataCompetencia: hoje, dados: dados({ valor: 0 }) });
+      const zr = await chamar('POST', `/nfse/${zerada.corpo.id}/emitir`, tokA);
+      assert.equal(zr.status, 400);
+      assert.ok(zr.corpo.campos['dados.valor'], JSON.stringify(zr.corpo));
+      const futura = await chamar('POST', '/nfse', tokA, { dataCompetencia: '2099-01-01', dados: dados() });
+      assert.ok((await chamar('POST', `/nfse/${futura.corpo.id}/emitir`, tokA)).corpo.campos.dataCompetencia);
+      assert.equal((await chamar('DELETE', `/nfse/${zerada.corpo.id}`, tokA)).status, 204);
+      assert.equal((await chamar('DELETE', `/nfse/${futura.corpo.id}`, tokA)).status, 204);
+
+      // 1) Emissão sem tomador: DPS 1, leiaute da produção restrita, assinada
+      const e1 = await chamar('POST', `/nfse/${r1.corpo.id}/emitir`, tokA);
+      assert.equal(e1.status, 200, JSON.stringify(e1.corpo));
+      assert.equal(e1.corpo.situacao, 'autorizada', JSON.stringify(e1.corpo.mensagens));
+      assert.equal(e1.corpo.numeroDps, 1);
+      assert.equal(e1.corpo.serie, '1');
+      assert.equal(e1.corpo.numeroNfse, String(nNfse));
+      assert.match(e1.corpo.chaveAcesso, /^\d{50}$/);
+      const x1 = recebidas.at(-1)!;
+      guardar('pr-sem-tomador', x1);
+      assert.ok(x1.startsWith('<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01"><infDPS Id="DPS2931350211222333000181000010000000000000'), x1.slice(0, 200));
+      assert.equal(tag(x1, 'tpAmb'), '2');
+      assert.equal(tag(x1, 'finNFSe'), '0', 'leiaute da produção restrita');
+      assert.equal(tag(x1, 'indDest'), '0');
+      assert.equal(tag(x1, 'cLocEmi'), '2931350');
+      assert.equal(tag(x1, 'IM'), '123456');
+      assert.ok(!/<prest>[\s\S]*<xNome>[\s\S]*<\/prest>/.test(x1), 'prestador emitente: sem nome');
+      assert.ok(!x1.includes('<toma>'), 'tomador não identificado');
+      assert.equal(tag(x1, 'opSimpNac'), '3');
+      assert.equal(tag(x1, 'regApTribSN'), '1');
+      assert.equal(tag(x1, 'cTribNac'), '140101');
+      assert.equal(tag(x1, 'vServ'), '150.00');
+      assert.equal(tag(x1, 'pAliq'), '2.00', 'alíquota da configuração');
+      assert.equal(tag(x1, 'tpRetISSQN'), '1');
+      assert.equal(tag(x1, 'pTotTribSN'), '6.00', 'ME/EPP: tributos aproximados do Simples');
+      assert.equal(tag(x1, 'dCompet'), hoje);
+      assert.equal((await chamar('POST', `/nfse/${r1.corpo.id}/emitir`, tokA)).status, 409, 'já emitida');
+      assert.equal((await chamar('DELETE', `/nfse/${r1.corpo.id}`, tokA)).status, 409, 'autorizada não se exclui');
+      assert.equal((await chamar('POST', '/nfse', tokA, { id: r1.corpo.id, dataCompetencia: hoje, dados: dados() })).status, 409, 'autorizada não se altera');
+      const xml = await fetch(`${base}/nfse/${r1.corpo.id}/xml`, { headers: { authorization: `Bearer ${tokA}` } });
+      assert.equal(xml.status, 200);
+      assert.match(await xml.text(), /<NFSe xmlns=/);
+      const pdf = await fetch(`${base}/nfse/${r1.corpo.id}/danfse`, { headers: { authorization: `Bearer ${tokA}` } });
+      assert.equal(pdf.status, 200);
+      assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+
+      // 2) Tomador com CNPJ e endereço, ISS retido e desconto
+      const cli = await chamar('POST', '/pessoas', tokA, {
+        tipoPessoa: 'juridica', documento: '31.742.055/0001-09', nome: 'Transportes Silva', razaoSocial: 'Transportes Silva & Filhos Ltda',
+        papeis: { cliente: true, fornecedor: false, transportadora: false }, emails: ['financeiro@silva.com'], inscricaoMunicipal: '998877',
+        endereco: { cep: '45985580', logradouro: 'Av. Brasil', numero: '', bairro: 'Centro', cidadeIbge: 2931350, estado: 'BA' },
+      });
+      assert.equal(cli.status, 201, JSON.stringify(cli.corpo));
+      const r2 = await chamar('POST', '/nfse', tokA, {
+        dataCompetencia: hoje, clienteId: cli.corpo.id,
+        dados: dados({ issRetido: true, descontoIncondicionado: 10, aliquotaIss: 3.5, pedido: 'OS 15', infComplementares: 'Garantia de 90 dias <peças>' }),
+      });
+      assert.equal(r2.corpo.clienteNome, 'Transportes Silva');
+      const e2 = await chamar('POST', `/nfse/${r2.corpo.id}/emitir`, tokA);
+      assert.equal(e2.corpo.situacao, 'autorizada', JSON.stringify(e2.corpo));
+      assert.equal(e2.corpo.numeroDps, 2);
+      assert.equal(e2.corpo.clienteNome, 'Transportes Silva & Filhos Ltda', 'razão social do tomador');
+      const x2 = recebidas.at(-1)!;
+      guardar('pr-com-tomador', x2);
+      const toma = x2.match(/<toma>[\s\S]*<\/toma>/)![0];
+      assert.equal(tag(toma, 'CNPJ'), '31742055000109');
+      assert.equal(tag(toma, 'xNome'), 'Transportes Silva &amp; Filhos Ltda');
+      assert.equal(tag(toma, 'cMun'), '2931350');
+      assert.equal(tag(toma, 'nro'), 'S/N');
+      assert.equal(tag(toma, 'email'), 'financeiro@silva.com');
+      assert.equal(tag(x2, 'tpRetISSQN'), '2');
+      assert.equal(tag(x2, 'pAliq'), '3.50', 'alíquota da nota');
+      assert.equal(tag(x2, 'vDescIncond'), '10.00');
+      assert.equal(tag(x2, 'xPed'), 'OS 15');
+      assert.equal(tag(x2, 'xInfComp'), 'Garantia de 90 dias &lt;peças&gt;');
+      // ISS retido sem endereço do tomador: recusado antes de enviar (não gasta número)
+      const cliSemEnd = await chamar('POST', '/pessoas', tokA, { tipoPessoa: 'fisica', documento: '283.917.460-03', nome: 'Ana', papeis: { cliente: true, fornecedor: false, transportadora: false } });
+      assert.equal(cliSemEnd.status, 201, JSON.stringify(cliSemEnd.corpo));
+      const r2b = await chamar('POST', '/nfse', tokA, { dataCompetencia: hoje, clienteId: cliSemEnd.corpo.id, dados: dados({ issRetido: true }) });
+      const e2b = await chamar('POST', `/nfse/${r2b.corpo.id}/emitir`, tokA);
+      assert.equal(e2b.status, 400);
+      assert.ok(e2b.corpo.campos['dados.issRetido']);
+      assert.equal((await chamar('GET', `/nfse/${r2b.corpo.id}`, tokA)).corpo.numeroDps, null);
+
+      // 3) Rejeição: fica com o número; corrigida, sai com o mesmo
+      const r3 = await chamar('POST', '/nfse', tokA, { dataCompetencia: hoje, dados: dados({ descricao: 'REJEITAR' }) });
+      const e3 = await chamar('POST', `/nfse/${r3.corpo.id}/emitir`, tokA);
+      assert.equal(e3.corpo.situacao, 'rejeitada');
+      assert.equal(e3.corpo.numeroDps, 3);
+      assert.deepEqual(e3.corpo.mensagens, [{ codigo: 'E0310', descricao: 'Código de tributação nacional inexistente', complemento: 'cTribNac', tipo: 'erro' }]);
+      assert.equal((await chamar('POST', '/nfse', tokA, { id: r3.corpo.id, dataCompetencia: hoje, dados: dados({ descricao: 'Serviço corrigido' }) })).status, 200, 'rejeitada pode ser corrigida');
+      const e3b = await chamar('POST', `/nfse/${r3.corpo.id}/emitir`, tokA);
+      assert.equal(e3b.corpo.situacao, 'autorizada');
+      assert.equal(e3b.corpo.numeroDps, 3, 'mesmo número');
+      assert.deepEqual(e3b.corpo.mensagens, []);
+
+      // 4) Resposta perdida: volta a rascunho; a próxima emissão acha a NFS-e pela DPS (sem reenviar)
+      const r4 = await chamar('POST', '/nfse', tokA, { dataCompetencia: hoje, dados: dados({ descricao: 'Serviço com queda' }) });
+      falharProxima = true;
+      const e4 = await chamar('POST', `/nfse/${r4.corpo.id}/emitir`, tokA);
+      assert.equal(e4.status, 502, JSON.stringify(e4.corpo));
+      const depois = (await chamar('GET', `/nfse/${r4.corpo.id}`, tokA)).corpo;
+      assert.equal(depois.situacao, 'rascunho');
+      assert.equal(depois.mensagens[0].codigo, 'COMUNICACAO');
+      const envios = recebidas.length;
+      const e4b = await chamar('POST', `/nfse/${r4.corpo.id}/emitir`, tokA);
+      assert.equal(e4b.corpo.situacao, 'autorizada', JSON.stringify(e4b.corpo));
+      assert.equal(e4b.corpo.numeroDps, 4);
+      assert.equal(recebidas.length, envios, 'não reenviou a DPS');
+
+      // 5) Número já usado por outro sistema: rejeitada sem número; emitida de novo, ganha o próximo
+      const idOutro = `DPS29313502112223330001810000100000000000000${'5'}`;
+      assert.equal(idOutro.length, 45);
+      dps.set(idOutro, nfseDe(idOutro, '<DPS><infDPS><dhEmi>2026-01-01T00:00:00-03:00</dhEmi></infDPS></DPS>'));
+      const r5 = await chamar('POST', '/nfse', tokA, { dataCompetencia: hoje, dados: dados({ descricao: 'Número repetido' }) });
+      const e5 = await chamar('POST', `/nfse/${r5.corpo.id}/emitir`, tokA);
+      assert.equal(e5.corpo.situacao, 'rejeitada', JSON.stringify(e5.corpo));
+      assert.equal(e5.corpo.numeroDps, null);
+      assert.ok(e5.corpo.mensagens.some((m: { codigo: string }) => m.codigo === 'NUMERACAO'));
+      const e5b = await chamar('POST', `/nfse/${r5.corpo.id}/emitir`, tokA);
+      assert.equal(e5b.corpo.situacao, 'autorizada', JSON.stringify(e5b.corpo));
+      assert.equal(e5b.corpo.numeroDps, 6);
+
+      // 6) Cancelamento (evento e101101 assinado)
+      assert.equal((await chamar('POST', `/nfse/${r2.corpo.id}/cancelar`, tokA, { motivo: '1', justificativa: 'curta' })).status, 400);
+      const c = await chamar('POST', `/nfse/${r2.corpo.id}/cancelar`, tokA, { motivo: '2', justificativa: 'Serviço não foi prestado ao cliente' });
+      assert.equal(c.status, 200, JSON.stringify(c.corpo));
+      assert.equal(c.corpo.situacao, 'cancelada');
+      const ev = eventos.at(-1)!;
+      guardar('pr-cancelamento', ev);
+      assert.ok(ev.includes(`<infPedReg Id="PRE${e2.corpo.chaveAcesso}101101">`));
+      assert.equal(tag(ev, 'CNPJAutor'), '11222333000181');
+      assert.equal(tag(ev, 'cMotivo'), '2');
+      assert.equal((await chamar('POST', `/nfse/${r2.corpo.id}/cancelar`, tokA, { motivo: '2', justificativa: 'Serviço não foi prestado ao cliente' })).status, 409, 'já cancelada');
+
+      // Lista: abas, busca, totais; outra empresa não vê
+      const lista = (await chamar('GET', `/nfse?de=${hoje}&ate=${hoje}`, tokA)).corpo;
+      assert.equal(lista.ambiente, 'homologacao');
+      assert.deepEqual(lista.contagens, { todos: 6, rascunho: 1, autorizada: 4, rejeitada: 0, cancelada: 1 });
+      assert.equal(lista.valorAutorizado, 600);
+      assert.equal((await chamar('GET', '/nfse?aba=cancelada', tokA)).corpo.itens[0].id, r2.corpo.id);
+      assert.equal((await chamar('GET', '/nfse?busca=queda', tokA)).corpo.itens.length, 1);
+      assert.equal((await chamar('GET', `/nfse/${r1.corpo.id}`, tokB)).status, 404, 'isolamento');
+      assert.equal((await chamar('GET', '/nfse', tokB)).corpo.total, 0);
+
+      // Produção: outro leiaute (sem finNFSe/indDest; xDescServ antes do cNBS), numeração da configuração (41 → 42)
+      assert.equal((await chamar('PUT', '/configuracao-notas/nfse', tokA, { ...cfg, ambiente: 'producao', cNBS: '101011100' })).status, 200);
+      assert.equal((await chamar('GET', '/nfse', tokA)).corpo.total, 0, 'a lista mostra o ambiente configurado');
+      const rp = await chamar('POST', '/nfse', tokA, { dataCompetencia: hoje, dados: dados() });
+      assert.equal(rp.corpo.ambiente, 'producao');
+      const ep = await chamar('POST', `/nfse/${rp.corpo.id}/emitir`, tokA);
+      assert.equal(ep.corpo.situacao, 'autorizada', JSON.stringify(ep.corpo));
+      assert.equal(ep.corpo.numeroDps, 42);
+      const xp = recebidas.at(-1)!;
+      guardar('prod', xp);
+      assert.equal(tag(xp, 'tpAmb'), '1');
+      assert.ok(!xp.includes('<finNFSe>') && !xp.includes('<indDest>'), 'leiaute de produção');
+      assert.ok(xp.indexOf('<xDescServ>') < xp.indexOf('<cNBS>'), 'produção: xDescServ antes do cNBS');
+      assert.equal((await chamar('GET', '/configuracao-notas', tokA)).corpo.nfse.ultimoNumeroProducao, '42');
+
+      // Apagar NFS-e de homologação: só elas (a de produção fica) e a numeração de homologação recomeça
+      const apagou = await chamar('DELETE', '/nfse/homologacao', tokA);
+      assert.equal(apagou.status, 200, JSON.stringify(apagou.corpo));
+      assert.equal(apagou.corpo.excluidas, 6);
+      assert.equal((await chamar('GET', '/nfse?ambiente=homologacao', tokA)).corpo.total, 0);
+      assert.equal((await chamar('GET', '/nfse?ambiente=producao', tokA)).corpo.total, 1);
+      assert.equal((await chamar('GET', '/configuracao-notas', tokA)).corpo.nfse.ultimoNumeroHomologacao, '0');
+
+      // Empresa que não vende serviço não emite
+      await comPlataforma(undefined, (trx) => trx.updateTable('tenants').set({ vendeServico: false }).where('documento', '=', '11222333000181').execute());
+      const rs = await chamar('POST', '/nfse', tokA, { dataCompetencia: hoje, dados: dados() });
+      const es = await chamar('POST', `/nfse/${rs.corpo.id}/emitir`, tokA);
+      assert.equal(es.status, 400);
+      assert.match(es.corpo.erro, /Serviço/);
+      assert.equal((await chamar('DELETE', `/nfse/${rs.corpo.id}`, tokA)).status, 204);
+    } finally {
+      sefin.close();
+      delete process.env.NFSE_URL_SEFIN_HOMOLOGACAO;
+      delete process.env.NFSE_URL_ADN_HOMOLOGACAO;
+      delete process.env.NFSE_URL_SEFIN_PRODUCAO;
     }
   });
 

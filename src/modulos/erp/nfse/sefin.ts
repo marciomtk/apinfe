@@ -5,7 +5,7 @@ import { ErroApi } from '../../../core/erros.js';
 import type { Ambiente } from './dps.js';
 
 /*
- * Cliente da Sefin Nacional NFS-e e do ADN (Ambiente de Dados Nacional), com o certificado A1 da empresa
+ * Cliente da Sefin Nacional NFS-e, com o certificado A1 da empresa
  * (mTLS ICP-Brasil, "Autenticação Cliente"). Endereços dos links oficiais (gov.br/nfse → APIs - Produção e
  * Produção Restrita); as variáveis NFSE_URL_* trocam o endereço (testes com um servidor simulado).
  * As mensagens são JSON; o XML vai e volta compactado (GZip) em base64:
@@ -13,17 +13,14 @@ import type { Ambiente } from './dps.js';
  *   GET  /dps/{idDps}             → { chaveAcesso } (a NFS-e gerada por aquela DPS, se houver)
  *   GET  /nfse/{chave}            → { nfseXmlGZipB64 }
  *   POST /nfse/{chave}/eventos    { pedidoRegistroEventoXmlGZipB64 } → { eventoXmlGZipB64 } | { erros }
- *   GET  {ADN}/danfse/{chave}     → PDF do DANFSe
+ * O DANFSe não vem mais do ADN (API suspensa pela NT 008/2026): é gerado em danfse.ts a partir do XML.
  */
 
 /** Lido a cada chamada (os testes apontam para um servidor simulado) */
 const URLS = (a: Ambiente) =>
   a === 1
-    ? { sefin: process.env.NFSE_URL_SEFIN_PRODUCAO || 'https://sefin.nfse.gov.br/SefinNacional', adn: process.env.NFSE_URL_ADN_PRODUCAO || 'https://adn.nfse.gov.br' }
-    : {
-        sefin: process.env.NFSE_URL_SEFIN_HOMOLOGACAO || 'https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional',
-        adn: process.env.NFSE_URL_ADN_HOMOLOGACAO || 'https://adn.producaorestrita.nfse.gov.br',
-      };
+    ? { sefin: process.env.NFSE_URL_SEFIN_PRODUCAO || 'https://sefin.nfse.gov.br/SefinNacional' }
+    : { sefin: process.env.NFSE_URL_SEFIN_HOMOLOGACAO || 'https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional' };
 const TEMPO_LIMITE = 60_000;
 
 export type Pem = { key: string; cert: string };
@@ -145,14 +142,6 @@ export async function registrarEvento(ambiente: Ambiente, pem: Pem, chave: strin
   const erros = mensagens(j, 'erros');
   if (r.status >= 500 && !erros.length) throw new FalhaComunicacao(`O Sistema Nacional NFS-e está indisponível no momento (${r.status}). Tente de novo em instantes.`);
   return { registrado: false, erros: erros.length ? erros : [{ codigo: String(r.status), descricao: 'O Sistema Nacional NFS-e não registrou o cancelamento' }] };
-}
-
-/** PDF do DANFSe (ADN) */
-export async function baixarDanfse(ambiente: Ambiente, pem: Pem, chave: string): Promise<Buffer> {
-  const r = await requisitar(`${URLS(ambiente).adn}/danfse/${chave}`, 'GET', pem);
-  if (r.status >= 200 && r.status < 300 && r.corpo.subarray(0, 5).toString() === '%PDF-') return r.corpo;
-  if (r.status === 404) throw new ErroApi(404, 'O DANFSe desta nota ainda não está disponível no Ambiente de Dados Nacional. Tente de novo em alguns minutos.', 'nao_encontrado');
-  throw new FalhaComunicacao(`Não foi possível baixar o DANFSe (${r.status})`);
 }
 
 /** Chave de acesso no Id da NFS-e ("NFS" + 50 posições) */

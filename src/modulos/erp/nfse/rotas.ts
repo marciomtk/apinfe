@@ -9,7 +9,8 @@ import { noTenant, validar, zData, zPaginacao, zUuid } from '../../../core/http.
 import type { Trx } from '../../../db/contexto.js';
 import { lerConfigNfse, opcaoSimples, type ConfigNfse } from './configuracao.js';
 import { agoraBrasilia, cancelamentoAssinado, dpsAssinada, type Ambiente, type EntradaDps } from './dps.js';
-import { baixarDanfse, chaveDaDps, consultarNfse, enviarDps, FalhaComunicacao, registrarEvento, type MensagemSefin, type Pem } from './sefin.js';
+import { gerarDanfse } from './danfse.js';
+import { chaveDaDps, consultarNfse, enviarDps, FalhaComunicacao, registrarEvento, type MensagemSefin, type Pem } from './sefin.js';
 
 /**
  * /api/nfse — Notas fiscais de serviço (padrão nacional). A nota nasce como rascunho (POST /), é emitida
@@ -561,15 +562,23 @@ nfseRotas.get('/:id/xml', async (req, res) => {
   res.type('application/xml').send(xml);
 });
 
-// GET /api/nfse/:id/danfse — PDF oficial (Ambiente de Dados Nacional)
+// GET /api/nfse/:id/danfse — DANFSe v2.0 gerado aqui a partir do XML autorizado (NT 008/2026: a API do ADN foi suspensa)
 nfseRotas.get('/:id/danfse', async (req, res) => {
   const id = validar(zUuid, req.params.id);
-  const prep = await noTenant(req, async (trx) => {
+  const { l, pdf } = await noTenant(req, async (trx) => {
     const l = await obterLinha(trx, id);
     if (!l.chaveAcesso || (l.situacao !== 'autorizada' && l.situacao !== 'cancelada')) throw conflito('O DANFSe existe só para nota autorizada');
-    return { l, ctx: await contexto(trx) };
+    if (!l.xmlNfse) throw naoEncontrado('O XML desta NFS-e não está gravado');
+    const pdf = await gerarDanfse(l.xmlNfse, {
+      cancelada: l.situacao === 'cancelada',
+      buscarMunicipios: async (codigos) => {
+        if (!codigos.length) return new Map();
+        const ms = await trx.selectFrom('municipios').select(['codigo', 'nome', 'uf']).where('codigo', 'in', codigos).execute();
+        return new Map(ms.map((m) => [m.codigo, { nome: m.nome, uf: m.uf }]));
+      },
+    });
+    return { l, pdf };
   });
-  const pdf = await baixarDanfse(prep.l.ambiente as Ambiente, prep.ctx.pem, prep.l.chaveAcesso!);
-  res.setHeader('Content-Disposition', `inline; filename="DANFSe-${prep.l.numeroNfse || prep.l.chaveAcesso}.pdf"`);
+  res.setHeader('Content-Disposition', `inline; filename="DANFSe-${l.numeroNfse || l.chaveAcesso}.pdf"`);
   res.type('application/pdf').send(pdf);
 });

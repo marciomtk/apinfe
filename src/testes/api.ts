@@ -4497,6 +4497,7 @@ try {
     const forge = (await import('node-forge')).default;
     const pastaXml = process.env.TESTE_NFSE_XML_DIR;
     const guardar = (nome: string, xml: string) => pastaXml && fs.writeFileSync(`${pastaXml}/${nome}.xml`, xml);
+    const guardarArquivo = (nome: string, conteudo: Buffer) => pastaXml && fs.writeFileSync(`${pastaXml}/${nome}`, conteudo);
 
     // Sefin Nacional + ADN simulados: conferem gzip/base64 e a assinatura e devolvem a NFS-e (com a DPS dentro)
     const dps = new Map<string, { chave: string; xml: string }>();
@@ -4564,10 +4565,6 @@ try {
             conferirAssinatura(xml, 'infPedReg');
             return responder(res, 201, { eventoXmlGZipB64: gz(`<evento>${xml.replace(/^<\?xml[^>]*\?>/, '')}</evento>`) });
           }
-          if (req.method === 'GET' && /^\/adn\/danfse\/\w{50}$/.test(url)) {
-            res.writeHead(200, { 'content-type': 'application/pdf' });
-            return res.end('%PDF-1.4 DANFSe de teste');
-          }
           responder(res, 404, { erro: `rota simulada inexistente: ${req.method} ${url}` });
         });
       })
@@ -4575,7 +4572,6 @@ try {
     await new Promise((r) => sefin.once('listening', r));
     const porta = (sefin.address() as AddressInfo).port;
     process.env.NFSE_URL_SEFIN_HOMOLOGACAO = `http://127.0.0.1:${porta}/SefinNacional`;
-    process.env.NFSE_URL_ADN_HOMOLOGACAO = `http://127.0.0.1:${porta}/adn`;
     process.env.NFSE_URL_SEFIN_PRODUCAO = `http://127.0.0.1:${porta}/SefinNacional`;
     try {
       // Empresa A vende serviço (Simples ME/EPP), com um certificado A1 de novo
@@ -4664,6 +4660,9 @@ try {
       const pdf = await fetch(`${base}/nfse/${r1.corpo.id}/danfse`, { headers: { authorization: `Bearer ${tokA}` } });
       assert.equal(pdf.status, 200);
       assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+      const pdfBytes = Buffer.from(await pdf.arrayBuffer());
+      assert.equal(pdfBytes.subarray(0, 5).toString(), '%PDF-', 'DANFSe gerado aqui (NT 008/2026), sem o ADN');
+      guardarArquivo('danfse-sem-tomador.pdf', pdfBytes);
 
       // 2) Tomador com CNPJ e endereço, ISS retido e desconto
       const cli = await chamar('POST', '/pessoas', tokA, {
@@ -4753,6 +4752,9 @@ try {
       assert.equal(tag(ev, 'CNPJAutor'), '11222333000181');
       assert.equal(tag(ev, 'cMotivo'), '2');
       assert.equal((await chamar('POST', `/nfse/${r2.corpo.id}/cancelar`, tokA, { motivo: '2', justificativa: 'Serviço não foi prestado ao cliente' })).status, 409, 'já cancelada');
+      const pdfCanc = await fetch(`${base}/nfse/${r2.corpo.id}/danfse`, { headers: { authorization: `Bearer ${tokA}` } });
+      assert.equal(pdfCanc.status, 200, 'cancelada também tem DANFSe com a marca d’água');
+      guardarArquivo('danfse-cancelada.pdf', Buffer.from(await pdfCanc.arrayBuffer()));
 
       // Lista: abas, busca, totais; outra empresa não vê
       const lista = (await chamar('GET', `/nfse?de=${hoje}&ate=${hoje}`, tokA)).corpo;
@@ -4797,7 +4799,6 @@ try {
     } finally {
       sefin.close();
       delete process.env.NFSE_URL_SEFIN_HOMOLOGACAO;
-      delete process.env.NFSE_URL_ADN_HOMOLOGACAO;
       delete process.env.NFSE_URL_SEFIN_PRODUCAO;
     }
   });

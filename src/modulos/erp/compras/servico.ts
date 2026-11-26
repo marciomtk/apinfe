@@ -4,11 +4,13 @@ import type { Trx } from '../../../db/contexto.js';
 import { proximoNumero } from '../../../db/contexto.js';
 import { conflito, naoEncontrado } from '../../../core/erros.js';
 import { zUuid } from '../../../core/http.js';
+import { desfazerDocumento, lancarCompra, temExtrato } from '../estoque/extrato.js';
 
 /*
  * Compras (cotação, pedido e compra). Como a OS: a API guarda a compra inteira — colunas com regra, busca ou
  * ordenação (número, tipo de movimento, fornecedor, NF/chave, datas, total, conta a pagar) e o resto em `dados`
- * (itens, transporte, observações…). Totais, estoque e a geração da conta a pagar continuam no front.
+ * (itens, transporte, observações…). O estoque (entrada, custo médio e custo da última compra) é lançado aqui, na
+ * mesma transação que grava ou exclui a compra (estoque/extrato.ts); totais e a conta a pagar continuam no front.
  */
 
 const SEQUENCIA = 'compra';
@@ -149,19 +151,34 @@ async function conferirChave(trx: Trx, id: string, chave: string | null) {
   if (outra) throw conflito(`Esta Nota Fiscal já foi importada na compra nº ${outra.numero}`);
 }
 
-/** Cria (com o próximo número da empresa) ou altera a compra (o número não muda) */
+/** A compra movimenta estoque (o front mostra; a regra item a item é a de compra_efeitos, no banco) */
+const movimentaEstoque = (d: CompraEntrada) => d.movimento === 'compra' && d.tipoCompra === 'produtos' && Array.isArray(d.itens) && d.itens.length > 0;
+
+/**
+ * Cria (com o próximo número da empresa) ou altera a compra (o número não muda). Com o extrato (0097), o estoque vai
+ * junto: entra o que a compra põe agora e sai o que ela tinha posto antes (só a diferença), com o custo médio e o
+ * custo da última compra. A resposta traz os saldos novos (`saldos`) para a tela.
+ */
 export async function salvarCompra(trx: Trx, id: string, d: CompraEntrada) {
   await conferirChave(trx, id, d.chaveNfe);
-  const campos = separar(d);
-  const atual = await trx.selectFrom('compras').select('id').where('id', '=', id).executeTakeFirst();
+  const extrato = await temExtrato(trx);
+  const compra = extrato ? { ...d, estoqueLancado: movimentaEstoque(d) } : d;
+  const campos = separar(compra);
+  const atual = await trx.selectFrom('compras').select(['id', 'numero']).where('id', '=', id).executeTakeFirst();
+  let numero = atual?.numero;
   if (atual) await trx.updateTable('compras').set(campos).where('id', '=', id).execute();
-  else await trx.insertInto('compras').values({ id, numero: await proximoNumero(trx, SEQUENCIA), ...campos }).execute();
-  return obterCompra(trx, id);
+  else {
+    numero = await proximoNumero(trx, SEQUENCIA);
+    await trx.insertInto('compras').values({ id, numero, ...campos }).execute();
+  }
+  const saldos = extrato ? await lancarCompra(trx, id, numero!, compra) : undefined;
+  return { ...(await obterCompra(trx, id)), ...(saldos && { saldos }) };
 }
 
 /**
- * Exclui a compra. Com pagamento na conta a pagar (baixa) a API recusa: estorne antes. A conta a pagar em aberto
- * e o estoque são desfeitos pelo front antes (como na OS).
+ * Exclui a compra. Com pagamento na conta a pagar (baixa) a API recusa: estorne antes. A conta a pagar em aberto é
+ * desfeita pelo front antes (como na OS); o estoque que a compra lançou volta aqui, na mesma transação (com o
+ * extrato). Devolve os saldos novos.
  */
 export async function excluirCompra(trx: Trx, id: string) {
   const c = await trx.selectFrom('compras').select(['numero', 'despesaId']).where('id', '=', id).executeTakeFirst();
@@ -175,7 +192,9 @@ export async function excluirCompra(trx: Trx, id: string) {
       .executeTakeFirst();
     if (pago) throw conflito(`A compra nº ${c.numero} tem pagamentos no Contas a pagar. Estorne os pagamentos antes de excluir.`);
   }
+  const saldos = (await temExtrato(trx)) ? await desfazerDocumento(trx, 'compra', id) : [];
   await trx.deleteFrom('compras').where('id', '=', id).execute();
+  return { saldos };
 }
 
 /**
@@ -190,6 +209,7 @@ export async function importarCompras(trx: Trx, brutas: unknown[]) {
     return r.success ? [r.data] : [];
   });
   const invalidas = brutas.length - validas.length;
+  const extrato = await temExtrato(trx);
   let importadas = 0;
   for (const c of validas.sort((a, b) => a.numero - b.numero)) {
     if (await trx.selectFrom('compras').select('id').where('id', '=', c.id).executeTakeFirst()) continue;
@@ -200,13 +220,17 @@ export async function importarCompras(trx: Trx, brutas: unknown[]) {
     const despesa = c.despesaId ? await trx.selectFrom('lancamentos').select('id').where('id', '=', c.despesaId).executeTakeFirst() : undefined;
     const campos = separar({ ...c, fornecedorId: fornecedor ? c.fornecedorId : null, despesaId: despesa ? c.despesaId : null });
     const lancadaEm = c.criadaEm && !Number.isNaN(Date.parse(c.criadaEm)) ? new Date(c.criadaEm) : undefined;
+    let numero = c.numero;
     if (c.numero > 0 && !usado) {
       await trx.insertInto('compras').values({ id: c.id, numero: c.numero, ...campos, ...(lancadaEm && { lancadaEm }) }).execute();
       await sql`insert into tenant_sequencias (tenant_id, chave, ultimo) values (app_tenant_id(), ${SEQUENCIA}, ${c.numero})
         on conflict (tenant_id, chave) do update set ultimo = greatest(tenant_sequencias.ultimo, excluded.ultimo)`.execute(trx);
     } else {
-      await trx.insertInto('compras').values({ id: c.id, numero: await proximoNumero(trx, SEQUENCIA), ...campos, ...(lancadaEm && { lancadaEm }) }).execute();
+      numero = await proximoNumero(trx, SEQUENCIA);
+      await trx.insertInto('compras').values({ id: c.id, numero, ...campos, ...(lancadaEm && { lancadaEm }) }).execute();
     }
+    // O estoque desta compra já foi lançado pelo navegador na época: o extrato só registra (o saldo não muda)
+    if (extrato && c.estoqueLancado === true) await lancarCompra(trx, c.id, numero, c, false);
     importadas++;
   }
   return { importadas, invalidas };

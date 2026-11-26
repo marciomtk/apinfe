@@ -6,6 +6,7 @@ import { excluirVariacao, listarVariacoes, paginarVariacoes, salvarVariacao, zFi
 import { excluirModelo, listarModelos, salvarModelo, zModeloEtiqueta } from './etiquetas.js';
 import { editarMovimentacao, excluirMovimentacao, importarMovimentacoes, listarMovimentacoes, registrarMovimentacao, zImportar, zMovimentacao } from './movimentacoes.js';
 import { importarProdutos, zImportarProdutos } from './importarProdutos.js';
+import { extratoDoProduto, zFiltroExtrato } from './extrato.js';
 import { atualizarParcial, atualizarPrecos, atualizarSaldos, buscarProdutosPdv, definirAtivo, excluirProdutos, listarProdutos, listarProdutosPagina, produtoDaEtiqueta, proximoCodigoBalanca, zEtiquetaProduto, salvarProduto, zFiltroProdutos, zPrecos, zProduto, zProdutoParcial, zBuscaPdv, zIdsConsulta, zSaldos } from './produtos.js';
 
 const zIds = z.object({ ids: z.array(zUuid).min(1, 'Informe os produtos').max(1000) });
@@ -121,6 +122,14 @@ estoqueRotas.delete('/movimentacoes/:grupoId', async (req, res) => {
   res.json(await noTenant(req, (trx) => excluirMovimentacao(trx, grupoId)));
 });
 
+// Extrato de estoque de um produto (Histórico de movimentações): compras, vendas, OS e movimentações, com o saldo
+// depois de cada uma. GET /api/estoque/extrato?produtoId=&gradeId=&de=&ate=&tipo=todos|entrada|saida&pagina=&limite=
+// → { itens, total, pagina, limite, contagens: { todos, entrada, saida }, resumo: { saldoInicial, entradas, saidas, saldoFinal, saldoAtual } }
+estoqueRotas.get('/extrato', async (req, res) => {
+  const f = validar(zFiltroExtrato, req.query);
+  res.json(await noTenant(req, (trx) => extratoDoProduto(trx, f)));
+});
+
 // Modelos de etiqueta de produto (folha, etiqueta e o desenho dos campos)
 estoqueRotas.get('/etiquetas-modelos', async (req, res) => {
   res.json(await noTenant(req, listarModelos));
@@ -178,7 +187,8 @@ produtosRotas.post('/', async (req, res) => {
   res.status(201).json(await noTenant(req, (trx) => salvarProduto(trx, null, d)));
 });
 
-// Saldo e custos das compras: [{ id, estoque (+/-), custoMedio?, custoUltimaCompra? }]
+// Saldo e custos das compras: [{ id, estoque (+/-), custoMedio?, custoUltimaCompra? }]. Só sem o extrato (0097): com
+// ele, a compra e a OS lançam o estoque no servidor e esta rota responde 410 (tela aberta antes da atualização)
 produtosRotas.post('/saldos', async (req, res) => {
   const itens = validar(zSaldos, req.body);
   res.json(await noTenant(req, (trx) => atualizarSaldos(trx, itens)));

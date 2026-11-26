@@ -1011,12 +1011,12 @@ try {
     // Renomear a unidade atualiza o produto
     assert.equal((await chamar('PUT', `/estoque/unidades/${un.id}`, tokA, { sigla: 'UND', descricao: 'Unidade' })).status, 200);
 
-    // Saldo na grade (entrada direto na variação) e custos
-    const naGrade = await chamar('POST', '/produtos/saldos', tokA, [{ id: pai.id, gradeId: azul38.id, estoque: 5, custoMedio: 80 }]);
-    assert.equal(naGrade.status, 200, JSON.stringify(naGrade.corpo));
-    const linha38 = (naGrade.corpo[0].grade as Item[]).find((g) => g.id === azul38.id)!;
+    // Saldo e custo na linha da grade (aqui o teste é do cadastro: o saldo vai direto no banco, sem extrato)
+    await pool.query('update estoque_produto_grade set estoque = 5, custo_medio = 80 where id = $1', [azul38.id]);
+    const linha38 = (((await chamar('GET', `/produtos?ids=${pai.id}`, tokA)).corpo as P[])[0].grade as Item[]).find((g) => g.id === azul38.id)!;
     assert.deepEqual([linha38.estoque, linha38.custoMedio], [5, 80]);
-    assert.equal((await chamar('POST', '/produtos/saldos', tokA, [{ id: pai.id, estoque: 1 }])).status, 400, 'sem variação, não há onde lançar');
+    const semLinha = await chamar('POST', '/estoque/movimentacoes', tokA, { data: '2026-11-01', itens: [{ produtoId: pai.id, tipo: 'entrada', quantidade: 1 }] });
+    assert.equal(semLinha.status, 400, 'sem variação, não há onde lançar');
 
     // Tira o Preto: as linhas Preto saem; a 38 Azul continua a mesma (com o saldo)
     const soAzul = await chamar('PUT', `/produtos/${pai.id}`, tokA, {
@@ -1032,10 +1032,11 @@ try {
     // Agora o Preto não é mais usado por nenhum produto: pode sair da variação
     assert.equal((await chamar('PUT', `/estoque/variacoes/${cor.id}`, tokA, { descricao: 'Cor', opcoes: [{ id: op(cor, 'Azul'), nome: 'Azul' }] })).status, 200);
 
-    // Saldos e custos do produto simples (compras, movimentações e vendas)
-    const saldos = await chamar('POST', '/produtos/saldos', tokA, [{ id: coca.id, estoque: -2.5, custoMedio: 3.1, custoUltimaCompra: 3.2 }, { id: coca.id, estoque: 1 }]);
-    assert.equal(saldos.status, 200, JSON.stringify(saldos.corpo));
-    assert.deepEqual([saldos.corpo[0].estoque, saldos.corpo[0].custoMedio, saldos.corpo[0].custoUltimaCompra], [-1.5, 3.1, 3.2]);
+    // A rota de saldos do navegador não lança mais (o estoque da compra e da OS é lançado pelo servidor, com o extrato):
+    // uma tela aberta antes da atualização recebe 410 em vez de lançar de novo
+    const saldos = await chamar('POST', '/produtos/saldos', tokA, [{ id: coca.id, estoque: 1 }]);
+    assert.equal(saldos.status, 410, JSON.stringify(saldos.corpo));
+    assert.match(saldos.corpo.erro, /Atualize a página/);
     // Atualizar preço de venda em lote: preço, custo e markup do produto; preço próprio na linha da grade
     const precos = await chamar('POST', '/produtos/precos', tokA, [
       { id: coca.id, valor: 7.9, custoAtual: 3.1, metodoPreco: 'markup', markup: 154.84, margemDesejada: null },
@@ -1156,14 +1157,16 @@ try {
     assert.deepEqual([saldo(del, farinha.id), saldo(del, sal.id)], [0, 0]);
     assert.deepEqual((await chamar('GET', '/estoque/movimentacoes', tokA)).corpo, []);
 
-    // Importação do navegador: registra sem mexer no saldo; repetida é ignorada
+    // Importação do navegador: registra sem mexer no saldo (o efeito da antiga já está nele: o navegador aplicou na
+    // época — simulado direto no banco); repetida é ignorada
     const antiga = { id: randomUUID(), grupoId: randomUUID(), tipo: 'entrada', data: '2026-10-01', descricao: '', produtoId: acucar.id, quantidade: 5 };
+    await pool.query('update estoque_produtos set estoque = estoque + 5 where id = $1', [acucar.id]);
     const imp = await chamar('POST', '/estoque/movimentacoes/importar', tokA, {
       movimentacoes: [antiga, { ...antiga, id: randomUUID(), produtoId: randomUUID() }, { ...antiga, id: randomUUID(), tipo: 'ajuste', quantidade: 0 }],
     });
     assert.deepEqual(imp.corpo, { importadas: 1 }, 'a de produto inexistente e o ajuste de custo antigo ficam de fora');
     assert.deepEqual((await chamar('POST', '/estoque/movimentacoes/importar', tokA, { movimentacoes: [antiga] })).corpo, { importadas: 0 });
-    assert.equal(await estoque(acucar.id), 0, 'importar não muda o saldo');
+    assert.equal(await estoque(acucar.id), 5, 'importar não muda o saldo');
   });
 
   await passo('ERP: importação de produtos por planilha (válidas viram produtos; estoque por movimentação; erros por linha)', async () => {
@@ -2262,7 +2265,7 @@ try {
     assert.equal(((await chamar('GET', '/ordens-servico', tokB)).corpo as Os[]).length, 0);
     assert.equal((await chamar('DELETE', `/ordens-servico/${o1.id}`, tokB)).status, 404);
     assert.equal((await chamar('PUT', `/ordens-servico/${o1.id}`, tokA, { ...o1, dataInicio: 'ontem' })).status, 400, 'data inválida');
-    assert.equal((await chamar('DELETE', `/ordens-servico/${o1.id}`, tokA)).status, 204);
+    assert.equal((await chamar('DELETE', `/ordens-servico/${o1.id}`, tokA)).status, 200);
     assert.equal(((await chamar('GET', '/ordens-servico', tokA)).corpo as Os[]).some((x) => x.id === o1.id), false);
   });
 
@@ -2298,7 +2301,7 @@ try {
     assert.equal(lista[0].osNumero, osSalva.numero, 'número da OS gerada');
     assert.equal((await chamar('PUT', `/orcamentos-servico/${randomUUID()}`, tokA, { ...orc, id: undefined, osId: randomUUID() })).status, 404, 'OS inexistente');
     // OS excluída: o orçamento perde o vínculo e continua
-    assert.equal((await chamar('DELETE', `/ordens-servico/${os.id}`, tokA)).status, 204);
+    assert.equal((await chamar('DELETE', `/ordens-servico/${os.id}`, tokA)).status, 200);
     assert.equal(((await chamar('GET', '/orcamentos-servico', tokA)).corpo as Orc[])[0].osId, undefined);
     // Outra empresa não vê nem exclui
     assert.equal(((await chamar('GET', '/orcamentos-servico', tokB)).corpo as Orc[]).length, 0);
@@ -3113,15 +3116,22 @@ try {
       grade: [{ combinacao: [opcao('110V')], valor: 50, estoque: 0 }, { combinacao: [opcao('220V')], valor: 55, estoque: 0 }],
     });
     const linha110 = variacao.grade!.find((g) => g.combinacao[0] === opcao('110V'))!.id;
-    // Saldos e custo médio (o que a compra e a movimentação fariam)
-    const saldos = await chamar('POST', '/produtos/saldos', tokA, [
-      { id: abaixo.id, estoque: 3, custoMedio: 10 },
-      { id: acima.id, estoque: 15, custoMedio: 2 },
-      { id: negativo.id, estoque: -2, custoMedio: 5 },
-      { id: inativo.id, estoque: 4, custoMedio: 1 },
-      { id: variacao.id, gradeId: linha110, estoque: 4, custoMedio: 20 },
-    ]);
-    assert.equal(saldos.status, 200, JSON.stringify(saldos.corpo));
+    // Saldos pela movimentação e custo médio direto no banco (o que a compra faria)
+    const saldos = await chamar('POST', '/estoque/movimentacoes', tokA, {
+      data: '2026-11-01',
+      descricao: 'Posição',
+      itens: [
+        { produtoId: abaixo.id, tipo: 'entrada', quantidade: 3 },
+        { produtoId: acima.id, tipo: 'entrada', quantidade: 15 },
+        { produtoId: negativo.id, tipo: 'saida', quantidade: 2 },
+        { produtoId: inativo.id, tipo: 'entrada', quantidade: 4 },
+        { produtoId: variacao.id, gradeId: linha110, tipo: 'entrada', quantidade: 4 },
+      ],
+    });
+    assert.equal(saldos.status, 201, JSON.stringify(saldos.corpo));
+    for (const [id, custo] of [[abaixo.id, 10], [acima.id, 2], [negativo.id, 5], [inativo.id, 1]] as const)
+      await pool.query('update estoque_produtos set custo_medio = $2 where id = $1', [id, custo]);
+    await pool.query('update estoque_produto_grade set custo_medio = 20 where id = $1', [linha110]);
     assert.equal((await chamar('POST', '/produtos/ativo', tokA, { ids: [inativo.id], ativo: false })).status, 204);
 
     const r = await rel();
@@ -3168,7 +3178,11 @@ try {
     const kit = await produto({ nome: 'CUSTO KIT', formato: 'kit', valor: 80, kit: [{ produtoId: peca, quantidade: 1, valorUnitario: 50 }, { produtoId: insumo, quantidade: 2, valorUnitario: 10 }] });
     // Lanche sem controle de estoque: consome a ficha (1 insumo rende 2 lanches)
     const lanche = await produto({ nome: 'CUSTO LANCHE', valor: 20, controlaEstoque: false, fichaTecnica: { rendimento: 2, nos: [{ id: 'i', tipo: 'insumo', produtoId: insumo, quantidade: 1 }] } });
-    const custo = (id: string, custoMedio: number, estoque = 0) => chamar('POST', '/produtos/saldos', tokA, [{ id, estoque, custoMedio }]);
+    // Custo médio direto no banco (o que a compra faria) e, quando pedido, saldo por uma movimentação de entrada
+    const custo = async (id: string, custoMedio: number, estoque = 0) => {
+      if (estoque) assert.equal((await chamar('POST', '/estoque/movimentacoes', tokA, { data: hoje, itens: [{ produtoId: id, tipo: 'entrada', quantidade: estoque }] })).status, 201);
+      await pool.query('update estoque_produtos set custo_medio = $2 where id = $1', [id, custoMedio]);
+    };
     await custo(insumo, 4, 50);
     await custo(peca, 30, 10);
 
@@ -3233,6 +3247,258 @@ try {
     // Reaberta, a OS fica sem custo (ao concluir de novo, vale o de então)
     const reaberta = (await chamar('PUT', `/ordens-servico/${osId}`, tokA, { ...os, situacao: 'andamento' })).corpo as { produtos: { custo?: number }[] };
     assert.equal(reaberta.produtos[0].custo, undefined);
+
+    if (!gaveta.sessao) {
+      const s = (await chamar('GET', `/caixa/sessoes/${sessao}`, tokA)).corpo as { sistema: number };
+      assert.equal((await chamar('POST', `/caixa/sessoes/${sessao}/fechar`, tokA, { conferido: s.sistema })).status, 200);
+    }
+  });
+
+  await passo('ERP: extrato de estoque (compra e OS lançam no servidor só a diferença; custo médio; venda, movimentação e importações no extrato; Histórico e Giro)', async () => {
+    type Saldo = { id: string; gradeId: string | null; estoque: number; custoMedio: number | null; custoUltimaCompra: number | null };
+    type Extrato = {
+      itens: { id: string; data: string; origem: string; origemId: string | null; documento: string; quantidade: number; custoUnitario: number | null; custoMedio: number | null; saldo: number }[];
+      total: number;
+      contagens: Record<string, number>;
+      resumo: Record<string, number>;
+    };
+    type ProdutoApi = { estoque: number; custoMedio?: number; custoUltimaCompra?: number; grade?: { id: string; estoque: number; custoMedio?: number; custoUltimaCompra?: number }[] };
+    const hoje = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
+    const produto = async (corpo: Record<string, unknown>) => {
+      const r = await chamar('POST', '/produtos', tokA, { unidade: 'Unidade (UN)', ...corpo });
+      assert.equal(r.status, 201, JSON.stringify(r.corpo));
+      return r.corpo as { id: string; grade?: { id: string; combinacao: string[] }[] };
+    };
+    const tam = (await chamar('POST', '/estoque/variacoes', tokA, { descricao: 'Tamanho EXT', opcoes: [{ nome: 'P' }, { nome: 'M' }] })).corpo as { id: string; opcoes: { id: string; nome: string }[] };
+    const op = (nome: string) => tam.opcoes.find((o) => o.nome === nome)!.id;
+    const parafuso = (await produto({ nome: 'EXT PARAFUSO', valor: 1, conversaoAtiva: true, conversoes: [{ id: 'cx', unidadeCompra: 'Caixa (CX)', fator: 10 }] })).id;
+    const camisa = await produto({
+      nome: 'EXT CAMISA', formato: 'variacao', valor: 40,
+      variacoes: [{ variacaoId: tam.id, opcoes: [op('P'), op('M')] }],
+      grade: [{ combinacao: [op('P')], valor: 40 }, { combinacao: [op('M')], valor: 40 }],
+    });
+    const linhaP = camisa.grade!.find((g) => g.combinacao[0] === op('P'))!.id;
+    const linhaM = camisa.grade!.find((g) => g.combinacao[0] === op('M'))!.id;
+    const kit = (await produto({ nome: 'EXT KIT', formato: 'kit', valor: 50, kit: [{ produtoId: parafuso, quantidade: 2, valorUnitario: 1 }, { produtoId: camisa.id, gradeId: linhaM, quantidade: 1, valorUnitario: 40 }] })).id;
+    const semControle = (await produto({ nome: 'EXT SEM CONTROLE', valor: 9, controlaEstoque: false })).id;
+    const vendido = (await produto({ nome: 'EXT VENDIDO', valor: 3 })).id;
+
+    /** [saldo, custo médio, custo da última compra] do produto ou da linha da grade */
+    const saldoDe = async (id: string, gradeId?: string) => {
+      const p = ((await chamar('GET', `/produtos?ids=${id}`, tokA)).corpo as ProdutoApi[])[0];
+      const x = gradeId ? p.grade!.find((g) => g.id === gradeId)! : p;
+      return [x.estoque, x.custoMedio ?? null, x.custoUltimaCompra ?? null];
+    };
+    const extrato = async (q: string) => {
+      const r = await chamar('GET', `/estoque/extrato?${q}`, tokA);
+      assert.equal(r.status, 200, JSON.stringify(r.corpo));
+      return r.corpo as Extrato;
+    };
+
+    // Compra: 3 CX de parafuso (× 10 = 30 UN a R$ 2,00), camisa distribuída (P 2 e M 3, a R$ 12) e o produto sem controle
+    const idC1 = randomUUID();
+    const c1 = {
+      id: idC1, numero: 0, movimento: 'compra', tipoCompra: 'produtos', fornecedorNome: 'Fornecedor EXT', nf: '771',
+      dataCompra: '2026-09-05', dataRecebimento: '2026-09-05', horaRecebimento: '10:00',
+      itens: [
+        { id: 'a', produtoId: parafuso, quantidade: 3, valorUnitario: 20, conversao: 'cx', finalidade: 'revenda' },
+        { id: 'b', produtoId: camisa.id, quantidade: 5, valorUnitario: 12, finalidade: 'revenda', distribuicao: [{ combinacao: [op('P')], quantidade: 2 }, { combinacao: [op('M')], quantidade: 3 }] },
+        { id: 'c', produtoId: semControle, quantidade: 1, valorUnitario: 7, finalidade: 'revenda' },
+      ],
+    };
+    const r1 = await chamar('PUT', `/compras/${idC1}`, tokA, c1);
+    assert.equal(r1.status, 200, JSON.stringify(r1.corpo));
+    const compra1 = r1.corpo as { numero: number; estoqueLancado: boolean; saldos: Saldo[] };
+    assert.equal(compra1.estoqueLancado, true);
+    assert.deepEqual(
+      compra1.saldos.map((s) => [s.gradeId ?? s.id, s.estoque]).sort(),
+      [[linhaM, 3], [linhaP, 2], [parafuso, 30], [semControle, 0]].sort(),
+      'a resposta traz os saldos para a tela',
+    );
+    assert.deepEqual(await saldoDe(parafuso), [30, 2, 2]);
+    assert.deepEqual(await saldoDe(camisa.id, linhaP), [2, 12, 12]);
+    assert.deepEqual(await saldoDe(camisa.id, linhaM), [3, 12, 12]);
+    assert.deepEqual(await saldoDe(semControle), [0, null, 7], 'sem controle de estoque: só o custo da última compra');
+
+    // Salvar de novo sem mudar nada: o estoque não muda e as linhas do extrato ficam as mesmas
+    const antes = await extrato(`produtoId=${parafuso}`);
+    assert.deepEqual(antes.itens.map((l) => [l.origem, l.documento, l.quantidade, l.custoUnitario, l.saldo]), [['compra', String(compra1.numero), 30, 2, 30]]);
+    assert.equal((await chamar('PUT', `/compras/${idC1}`, tokA, { ...c1, numero: compra1.numero })).status, 200);
+    assert.deepEqual(await saldoDe(parafuso), [30, 2, 2]);
+    assert.deepEqual((await extrato(`produtoId=${parafuso}`)).itens.map((l) => l.id), antes.itens.map((l) => l.id));
+
+    // Saída manual de 5 e a 2ª compra (10 a R$ 3,25): custo médio (25 × 2 + 10 × 3,25) ÷ 35 = 2,3571
+    assert.equal((await chamar('POST', '/estoque/movimentacoes', tokA, { data: '2026-09-10', descricao: 'Avaria', itens: [{ produtoId: parafuso, tipo: 'saida', quantidade: 5 }] })).status, 201);
+    const idC2 = randomUUID();
+    const c2 = { ...c1, id: idC2, nf: '772', dataCompra: '2026-09-12', dataRecebimento: '2026-09-12', itens: [{ id: 'a', produtoId: parafuso, quantidade: 10, valorUnitario: 3.25, finalidade: 'revenda' }] };
+    assert.equal((await chamar('PUT', `/compras/${idC2}`, tokA, c2)).status, 200);
+    assert.deepEqual(await saldoDe(parafuso), [35, 2.3571, 3.25]);
+
+    // Editar a 1ª (3 → 2 CX): no saldo só a diferença (−10); custo médio refeito sobre o saldo sem ela: (5 × 2,3571 + 20 × 2) ÷ 25
+    const c1b = { ...c1, numero: compra1.numero, itens: [{ ...c1.itens[0], quantidade: 2 }, c1.itens[1], c1.itens[2]] };
+    assert.equal((await chamar('PUT', `/compras/${idC1}`, tokA, c1b)).status, 200);
+    assert.deepEqual(await saldoDe(parafuso), [25, 2.0714, 2]);
+    assert.deepEqual(await saldoDe(camisa.id, linhaM), [3, 12, 12], 'a camisa não mudou');
+
+    // OS: 4 parafusos + 1 kit (a composição gravada no item: 2 parafusos e a camisa M) → saem 6 parafusos e 1 camisa M
+    const idOs = randomUUID();
+    const os = {
+      id: idOs, numero: 0, situacao: 'aberta', dataInicio: '2026-09-15', horaInicio: '14:30', clienteNome: 'Cliente EXT', servicos: [],
+      produtos: [
+        { id: 'p1', produtoId: parafuso, descricao: 'EXT PARAFUSO', quantidade: 4, valorUnitario: 1 },
+        { id: 'p2', produtoId: kit, descricao: 'EXT KIT', quantidade: 1, valorUnitario: 50, kit: [{ produtoId: parafuso, gradeId: null, quantidade: 2 }, { produtoId: camisa.id, gradeId: linhaM, quantidade: 1 }] },
+      ],
+    };
+    const o1 = await chamar('PUT', `/ordens-servico/${idOs}`, tokA, os);
+    assert.equal(o1.status, 200, JSON.stringify(o1.corpo));
+    const osSalva = o1.corpo as { numero: number; estoqueBaixado: boolean; saldos: Saldo[] };
+    assert.equal(osSalva.estoqueBaixado, true);
+    const parafusoECamisa = async () => [(await saldoDe(parafuso))[0], (await saldoDe(camisa.id, linhaM))[0]];
+    assert.deepEqual(await parafusoECamisa(), [19, 2]);
+    // Editada (4 → 1 parafuso): volta só a diferença
+    const osBase = { ...os, numero: osSalva.numero, produtos: [{ ...os.produtos[0], quantidade: 1 }, os.produtos[1]] };
+    assert.equal((await chamar('PUT', `/ordens-servico/${idOs}`, tokA, osBase)).status, 200);
+    assert.deepEqual(await parafusoECamisa(), [22, 2]);
+    // Cancelada devolve tudo; reaberta baixa de novo; excluída devolve (e a resposta traz os saldos)
+    const cancelada = (await chamar('PUT', `/ordens-servico/${idOs}`, tokA, { ...osBase, situacao: 'cancelada' })).corpo as { estoqueBaixado: boolean };
+    assert.equal(cancelada.estoqueBaixado, false);
+    assert.deepEqual(await parafusoECamisa(), [25, 3]);
+    assert.equal((await chamar('PUT', `/ordens-servico/${idOs}`, tokA, { ...osBase, situacao: 'aberta' })).status, 200);
+    assert.deepEqual(await parafusoECamisa(), [22, 2]);
+    const exclOs = await chamar('DELETE', `/ordens-servico/${idOs}`, tokA);
+    assert.equal(exclOs.status, 200, JSON.stringify(exclOs.corpo));
+    assert.deepEqual((exclOs.corpo.saldos as Saldo[]).map((s) => s.estoque).sort(), [25, 3].sort());
+    assert.deepEqual(await parafusoECamisa(), [25, 3]);
+
+    // Excluir a 2ª compra: sai o que ela pôs; o custo médio fica (o estorno não mexe no custo, como antes)
+    const exclC2 = await chamar('DELETE', `/compras/${idC2}`, tokA);
+    assert.equal(exclC2.status, 200, JSON.stringify(exclC2.corpo));
+    assert.deepEqual(await saldoDe(parafuso), [15, 2.0714, 2]);
+
+    // Venda no PDV (hoje): o extrato pega o consumo gravado na venda; excluída, some
+    const gaveta = ((await chamar('GET', '/caixa', tokA)).corpo as { contaId: string; valorGaveta: number; sessao: { id: string } | null }[])[0];
+    const sessao = gaveta.sessao?.id ?? ((await chamar('POST', '/caixa/abrir', tokA, { contaId: gaveta.contaId, valor: gaveta.valorGaveta })).corpo as { id: string }).id;
+    const dinheiro = ((await chamar('GET', '/formas-pagamento', tokA)).corpo as { id: string; meioNfe: string; nome: string }[]).find((f) => f.meioNfe === '01')!;
+    const eu = ((await chamar('GET', '/usuarios', tokA)).corpo as { nome: string; voce: boolean }[]).find((u) => u.voce)!;
+    const vender = async (produtoId: string, nome: string, quantidade: number) => {
+      const id = randomUUID();
+      const v = await chamar('POST', `/caixa/sessoes/${sessao}/vendas-pdv`, tokA, {
+        id,
+        itens: [{ produtoId, nome, quantidade, valor: 1 }],
+        total: quantidade,
+        pagamentos: [{ formaPagamentoId: dinheiro.id, nome: dinheiro.nome, valor: quantidade }],
+        cliente: 'Maria EXT',
+        responsavel: eu.nome,
+      });
+      assert.equal(v.status, 201, JSON.stringify(v.corpo));
+      return { id, numero: (v.corpo as { numero: number }).numero };
+    };
+    const venda1 = await vender(parafuso, 'EXT PARAFUSO', 2);
+    const venda2 = await vender(parafuso, 'EXT PARAFUSO', 1);
+    assert.equal((await chamar('DELETE', `/caixa/vendas-pdv/${venda2.id}`, tokA)).status, 200);
+    assert.equal((await saldoDe(parafuso))[0], 13);
+    const todo = await extrato(`produtoId=${parafuso}`);
+    assert.deepEqual(
+      todo.itens.map((l) => [l.data, l.origem, l.quantidade, l.saldo]),
+      [
+        ['2026-09-05', 'compra', 20, 20],
+        ['2026-09-10', 'movimentacao', -5, 15],
+        [hoje, 'venda_pdv', -2, 13],
+      ],
+    );
+    assert.deepEqual([todo.itens[2].documento, todo.itens[2].origemId, todo.itens[2].custoUnitario], [String(venda1.numero), venda1.id, 2.0714]);
+    // Período, entradas/saídas e página
+    const setembro = await extrato(`produtoId=${parafuso}&de=2026-09-01&ate=2026-09-30`);
+    assert.deepEqual(setembro.resumo, { saldoInicial: 0, entradas: 20, saidas: 5, saldoFinal: 15, saldoAtual: 13 });
+    assert.deepEqual(setembro.contagens, { todos: 2, entrada: 1, saida: 1 });
+    assert.deepEqual((await extrato(`produtoId=${parafuso}&de=2026-09-01&ate=2026-09-30&tipo=saida`)).itens.map((l) => [l.origem, l.saldo]), [['movimentacao', 15]]);
+    assert.equal((await extrato(`produtoId=${parafuso}&limite=1&pagina=2`)).itens[0].origem, 'movimentacao');
+    assert.equal((await chamar('GET', `/estoque/extrato?produtoId=${parafuso}`, tokB)).status, 404, 'outra empresa não vê');
+
+    // Histórico de movimentações (setembro): cada entrada e saída, com o saldo depois dela
+    type Rel = { linhas: Record<string, string | number | null>[]; destaques: { rotulo: string; valor: number }[] };
+    const rel = async (chave: string, q: string) => {
+      const r = await chamar('GET', `/relatorios/estoque/${chave}?${q}`, tokA);
+      assert.equal(r.status, 200, `${chave}: ${JSON.stringify(r.corpo)}`);
+      return r.corpo as Rel;
+    };
+    const periodo = 'de=2026-09-01&ate=2026-09-30';
+    const hist = await rel('historico-de-movimentacoes', periodo);
+    const ext = (l: Rel['linhas']) => l.filter((x) => String(x.produto).startsWith('EXT ')).map((x) => [x.data, x.produto, x.tipo, x.entrada, x.saida, x.saldo]);
+    assert.deepEqual(
+      ext(hist.linhas).sort(),
+      [
+        ['2026-09-05', 'EXT CAMISA - M', 'Compra', 3, null, 3],
+        ['2026-09-05', 'EXT CAMISA - P', 'Compra', 2, null, 2],
+        ['2026-09-05', 'EXT PARAFUSO', 'Compra', 20, null, 20],
+        ['2026-09-10', 'EXT PARAFUSO', 'Movimentação manual', null, 5, 15],
+      ].sort(),
+    );
+    assert.equal(hist.linhas.find((x) => x.produto === 'EXT PARAFUSO' && x.tipo === 'Compra')!.descricao, `Compra nº ${compra1.numero} · Fornecedor EXT · NF 771`);
+    assert.deepEqual(ext((await rel('historico-de-movimentacoes', `${periodo}&movimento=saidas`)).linhas).map((x) => x[2]), ['Movimentação manual']);
+    assert.equal((await chamar('GET', '/relatorios/estoque/historico-de-movimentacoes', tokA)).status, 400, 'período obrigatório');
+
+    // Giro (setembro). Parafuso: inicial 0, entra 20, sai 5, final 15; médio = (0 × 4 + 20 × 5 + 15 × 21) ÷ 30 = 13,833;
+    // giro = 5 ÷ 13,833 = 0,36; dias = 30 ÷ 0,36 = 83
+    const giro = await rel('giro-de-estoque', periodo);
+    const colunasGiro = ['inicial', 'entradas', 'saidas', 'final', 'medio', 'giro', 'dias'];
+    const lg = (nome: string) => colunasGiro.map((k) => giro.linhas.find((x) => x.produto === nome)?.[k]);
+    assert.deepEqual(lg('EXT PARAFUSO'), [0, 20, 5, 15, 13.833, 0.36, 83]);
+    assert.deepEqual(lg('EXT CAMISA - P'), [0, 2, 0, 2, 1.733, 0, null]);
+    assert.ok(!giro.linhas.some((x) => ['EXT SEM CONTROLE', 'EXT KIT', 'EXT CAMISA'].includes(String(x.produto))), 'kit, o pai com variação e o sem controle não entram');
+    assert.ok(giro.destaques.find((d) => d.rotulo === 'Sem saída no período')!.valor >= 2);
+
+    // Importação do navegador: compra com o estoque já lançado e OS com o estoque já baixado (o efeito já está no saldo:
+    // o navegador aplicou na época — simulado direto no banco): o extrato só registra
+    await pool.query('update estoque_produtos set estoque = estoque + 4 - 1 where id = $1', [parafuso]);
+    const compraAntiga = {
+      id: randomUUID(), numero: 0, movimento: 'compra', tipoCompra: 'produtos', fornecedorNome: 'Antigo', dataCompra: '2026-08-20', dataRecebimento: '2026-08-20', estoqueLancado: true,
+      itens: [{ id: 'x', produtoId: parafuso, quantidade: 4, valorUnitario: 2.5, finalidade: 'revenda' }],
+    };
+    assert.equal((await chamar('POST', '/compras/importar', tokA, { compras: [compraAntiga] })).corpo.importadas, 1);
+    const osAntiga = {
+      id: randomUUID(), numero: 0, situacao: 'concluida', dataInicio: '2026-08-21', dataConclusao: '2026-08-21', estoqueBaixado: true, servicos: [],
+      produtos: [{ id: 'y', produtoId: parafuso, descricao: 'EXT PARAFUSO', quantidade: 1, valorUnitario: 1 }],
+    };
+    assert.equal((await chamar('POST', '/ordens-servico/importar', tokA, { ordens: [osAntiga] })).corpo.importadas, 1);
+    assert.deepEqual(await saldoDe(parafuso), [16, 2.0714, 2], 'importar não mexe no saldo nem no custo');
+    assert.deepEqual(
+      (await extrato(`produtoId=${parafuso}&ate=2026-08-31`)).itens.map((l) => [l.data, l.origem, l.quantidade]),
+      [['2026-08-20', 'compra', 4], ['2026-08-21', 'ordem_servico', -1]],
+    );
+
+    // Produto que só tem venda: o histórico no estoque não deixa excluir
+    await vender(vendido, 'EXT VENDIDO', 1);
+    const excl = await chamar('POST', '/produtos/excluir', tokA, { ids: [vendido] });
+    assert.equal(excl.status, 409, JSON.stringify(excl.corpo));
+    assert.match(excl.corpo.erro, /movimentações de estoque/);
+
+    // Em todo o banco do teste (todos os passos: vendas alteradas e excluídas, compras, OS, movimentações e
+    // importações), o saldo de cada produto é a soma do extrato
+    const divergencias = (await pool.query('select p.nome, d.estoque, d.extrato from estoque_divergencias() d join estoque_produtos p on p.id = d.produto_id')).rows;
+    assert.deepEqual(divergencias, [], 'saldo = soma do extrato');
+
+    // Agendador: Giro e Histórico em PDF
+    const chaves = ((await chamar('GET', '/relatorios/agendaveis', tokA)).corpo as { relatorios: { chave: string }[] }).relatorios.map((r) => r.chave);
+    assert.ok(['giro-de-estoque', 'historico-de-movimentacoes'].every((k) => chaves.includes(k)));
+    const ag = await chamar('POST', '/relatorios/agendamentos', tokA, {
+      nome: 'Estoque',
+      relatorios: [
+        { relatorio: 'giro-de-estoque', tipoPeriodo: 'movimentacao', periodo: 'mes-atual' },
+        { relatorio: 'historico-de-movimentacoes', tipoPeriodo: 'movimentacao', periodo: 'mes-atual' },
+      ],
+      recorrencia: { unidade: 'dia', cada: 1 },
+      horario: '07:00',
+      emails: ['dono@a.com'],
+      mensagem: 'Estoque do mês.',
+    });
+    assert.equal(ag.status, 201, JSON.stringify(ag.corpo));
+    const antesEnvio = emailsEmConsole.length;
+    const envio = await chamar('POST', `/relatorios/agendamentos/${ag.corpo.id}/enviar`, tokA);
+    assert.equal(envio.corpo.situacao, 'enviado', JSON.stringify(envio.corpo));
+    const anexos = (emailsEmConsole[antesEnvio] as { anexos?: { conteudo: Buffer }[] }).anexos ?? [];
+    assert.ok(anexos.length === 2 && anexos.every((x) => x.conteudo.subarray(0, 4).toString() === '%PDF'), 'dois PDFs');
+    await chamar('DELETE', `/relatorios/agendamentos/${ag.corpo.id}`, tokA);
 
     if (!gaveta.sessao) {
       const s = (await chamar('GET', `/caixa/sessoes/${sessao}`, tokA)).corpo as { sistema: number };

@@ -35,9 +35,8 @@ comprasRotas.put('/:id', async (req, res) => {
   res.json(await noTenant(req, (trx) => salvarCompra(trx, id, d)));
 });
 
-// DELETE /api/compras/:id → exclui (recusa se a conta a pagar tiver pagamento)
+// DELETE /api/compras/:id → exclui (recusa se a conta a pagar tiver pagamento) e devolve o estoque: { saldos }
 comprasRotas.delete('/:id', async (req, res) => {
   const id = validar(zUuid, req.params.id);
-  await noTenant(req, (trx) => excluirCompra(trx, id));
-  res.status(204).end();
+  res.json(await noTenant(req, (trx) => excluirCompra(trx, id)));
 });

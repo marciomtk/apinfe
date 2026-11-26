@@ -5,7 +5,8 @@ import { relatorioComissoes } from '../ordensServico/comissoes.js';
 import { hojeBrasilia } from './calendario.js';
 import { ESTRUTURA_DRE, SEM_CENTRO, fatosDre, fatosDreCaixa, mesAnterior, mesesEntre, rotuloMes, somaDre, type FatoDre } from './dre.js';
 import { gerarRelatorioCompras, RELATORIOS_COMPRAS } from './compras.js';
-import type { Coluna, Destaque, Linha, Relatorio } from './base.js';
+import { gerarRelatorioEstoque, RELATORIOS_ESTOQUE } from './estoque.js';
+import { colunasVisiveis, type Coluna, type Destaque, type Linha, type Relatorio } from './base.js';
 import { gerarRelatorioFinanceiro, RELATORIOS_FINANCEIROS } from './financeiro.js';
 import { gerarRelatorioVendas, RELATORIOS_VENDAS } from './vendas.js';
 
@@ -69,6 +70,12 @@ export const RELATORIOS_AGENDAVEIS: RelatorioAgendavel[] = [
     nome: RELATORIOS_COMPRAS.find((r) => r.chave === chave)!.titulo,
     tiposPeriodo: [{ chave: 'compra', nome: 'Data da compra' }],
   })),
+  // Estoque (relatorios/estoque.ts): os do extrato (a posição de estoque é a de hoje, sem período)
+  ...(['giro-de-estoque', 'historico-de-movimentacoes'] as const).map((chave) => ({
+    chave,
+    nome: RELATORIOS_ESTOQUE.find((r) => r.chave === chave)!.titulo,
+    tiposPeriodo: [{ chave: 'movimentacao', nome: 'Data da movimentação' }],
+  })),
 ];
 export const relatorioAgendavel = (chave: string) => RELATORIOS_AGENDAVEIS.find((r) => r.chave === chave);
 
@@ -105,6 +112,8 @@ function novoDoc(paisagem: boolean) {
 const M = 40;
 const TEXTO = '#111111';
 const CINZA = '#555555';
+/** Valor negativo: o mesmo vermelho da impressão do ERP (utils/relatorioA4.ts) */
+const NEGATIVO = '#c62828';
 
 /** Cabeçalho e as informações (rótulo cinza em cima, valor embaixo); devolve o y para continuar */
 function cabecalho(doc: jsPDF, titulo: string, c: Contexto, infos: [string, string][]) {
@@ -429,13 +438,16 @@ function pdfTabela(doc: jsPDF, r: Relatorio, c: Contexto) {
     return;
   }
   const agrup = r.agrupamentos[0];
-  const somar = (linhas: Linha[]) => r.colunas.map((col) => (col.soma ? linhas.reduce((s, l) => s + (Number(l[col.chave]) || 0), 0) : null));
+  // Agrupada por uma coluna, ela sai das linhas (o valor já está na linha do grupo), e as que o grupo já diz
+  const colAgrup = agrup?.chave ? r.colunas.find((col) => col.chave === agrup.chave) : undefined;
+  const colunas = colunasVisiveis(r.colunas, agrup);
+  const somar = (linhas: Linha[]) => colunas.map((col) => (col.soma ? linhas.reduce((s, l) => s + (Number(l[col.chave]) || 0), 0) : null));
   const linhaTotal = (rotulo: string, linhas: Linha[]) => {
     const somas = somar(linhas);
     const primeira = somas.findIndex((v) => v !== null);
     if (primeira < 0) return null;
     // O rótulo ocupa as colunas antes da primeira soma
-    return [{ content: rotulo, colSpan: Math.max(1, primeira) }, ...r.colunas.slice(Math.max(1, primeira)).map((col, i) => (somas[i + Math.max(1, primeira)] === null ? '' : celula(col, Math.round(somas[i + Math.max(1, primeira)]! * 100) / 100)))];
+    return [{ content: rotulo, colSpan: Math.max(1, primeira) }, ...colunas.slice(Math.max(1, primeira)).map((col, i) => (somas[i + Math.max(1, primeira)] === null ? '' : celula(col, Math.round(somas[i + Math.max(1, primeira)]! * 100) / 100)))];
   };
   type Corpo = (string | { content: string; colSpan: number })[];
   const corpo: Corpo[] = [];
@@ -450,16 +462,18 @@ function pdfTabela(doc: jsPDF, r: Relatorio, c: Contexto) {
   const chaves = [...grupos.keys()].sort((a, b) => (agrup?.mes ? a.localeCompare(b) : a.localeCompare(b, 'pt-BR', { numeric: true })));
   for (const k of chaves) {
     const linhas = grupos.get(k)!;
-    const rotulo = agrup?.mes ? mesLongo(k) : k || '(em branco)';
+    // Como na tela: a data do grupo em dd/mm/aaaa, o mês por extenso
+    const rotulo = agrup?.mes ? mesLongo(k) : (colAgrup && k ? celula(colAgrup, k) : k) || '(em branco)';
     if (agrup?.chave) {
-      corpo.push([{ content: `${agrup.titulo}: ${rotulo}`, colSpan: r.colunas.length }]);
+      corpo.push([{ content: `${agrup.titulo}: ${rotulo}`, colSpan: colunas.length }]);
       estilo.push('grupo');
     }
     for (const l of linhas) {
-      corpo.push(r.colunas.map((col) => celula(col, l[col.chave])));
+      corpo.push(colunas.map((col) => celula(col, l[col.chave])));
       estilo.push('linha');
     }
-    const sub = agrup?.chave ? linhaTotal(`Total de ${rotulo}`, linhas) : null;
+    // O nome do grupo já está na linha do grupo: o subtotal não repete
+    const sub = agrup?.chave ? linhaTotal('Subtotal', linhas) : null;
     if (sub) {
       corpo.push(sub);
       estilo.push('subtotal');
@@ -474,13 +488,18 @@ function pdfTabela(doc: jsPDF, r: Relatorio, c: Contexto) {
   autoTable(doc, {
     ...estiloTabela,
     startY: y,
-    head: [r.colunas.map((col) => col.titulo)],
+    head: [colunas.map((col) => col.titulo)],
     body: corpo,
-    columnStyles: Object.fromEntries(r.colunas.map((col, i) => [i, direita(col) ? { halign: 'right' as const } : {}])),
+    columnStyles: Object.fromEntries(colunas.map((col, i) => [i, direita(col) ? { halign: 'right' as const } : {}])),
     didParseCell: (h: CellHookData) => {
-      if (h.section === 'head' && r.colunas[h.column.index] && direita(r.colunas[h.column.index])) h.cell.styles.halign = 'right';
+      if (h.section === 'head' && colunas[h.column.index] && direita(colunas[h.column.index])) h.cell.styles.halign = 'right';
       if (h.section !== 'body') return;
       const e = estilo[h.row.index];
+      // Número abaixo de zero em vermelho (como na tela e na impressão)
+      const col = colunas[h.column.index];
+      if (e !== 'grupo' && col && direita(col) && /^-/.test(String(h.cell.raw ?? ''))) h.cell.styles.textColor = NEGATIVO;
+      // Agrupada: as linhas e o subtotal recuados sob a linha do grupo
+      if (agrup?.chave && (e === 'linha' || e === 'subtotal') && h.column.index === 0) h.cell.styles.cellPadding = { top: 3, right: 4, bottom: 3, left: 14 };
       if (e === 'grupo') {
         h.cell.styles.fontStyle = 'bold';
         h.cell.styles.fillColor = '#eeeeee';
@@ -498,18 +517,21 @@ function pdfTabela(doc: jsPDF, r: Relatorio, c: Contexto) {
 export async function gerarRelatorioPdf(trx: Trx, chave: string, c: Contexto): Promise<Buffer> {
   const rel = relatorioAgendavel(chave);
   if (!rel) throw new Error(`Relatório desconhecido: ${chave}`);
-  // Relatórios da base (Análise financeira, Vendas e Compras): a mesma função da tela, em tabela
+  // Relatórios da base (Análise financeira, Vendas, Compras e Estoque): a mesma função da tela, em tabela
   const gerar = RELATORIOS_FINANCEIROS.some((r) => r.chave === chave)
     ? gerarRelatorioFinanceiro
     : RELATORIOS_VENDAS.some((r) => r.chave === chave)
       ? gerarRelatorioVendas
       : RELATORIOS_COMPRAS.some((r) => r.chave === chave)
         ? gerarRelatorioCompras
-        : null;
+        : RELATORIOS_ESTOQUE.some((r) => r.chave === chave)
+          ? gerarRelatorioEstoque
+          : null;
   if (gerar) {
     const r = await gerar(trx, chave, { de: c.de, ate: c.ate }, hojeBrasilia());
     // Muitas colunas: paisagem
-    const doc = novoDoc(r.colunas.length > 7);
+    // As colunas que o agrupamento padrão tira das linhas não contam (pdfTabela)
+    const doc = novoDoc(colunasVisiveis(r.colunas, r.agrupamentos[0]).length > 7);
     pdfTabela(doc, r, c);
     rodape(doc, c);
     return Buffer.from(doc.output('arraybuffer'));

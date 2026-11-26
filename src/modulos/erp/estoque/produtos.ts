@@ -1,13 +1,16 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import type { Trx } from '../../../db/contexto.js';
-import { conflito, naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
+import { conflito, ErroApi, naoEncontrado, requisicaoInvalida } from '../../../core/erros.js';
 import { zObrigatorio, zPaginacao, zTexto, zUuid } from '../../../core/http.js';
 import { limparHtml } from '../../../core/ia.js';
+import { temExtrato } from './extrato.js';
 
 /*
  * Produtos da empresa. O cadastro grava tudo do produto, menos o saldo e os custos das compras (custo médio e
- * custo da última compra), que mudam pelas movimentações de estoque (movimentacoes.ts) e por /produtos/saldos (compras e vendas, ainda no front).
+ * custo da última compra), que mudam só pelo que movimenta o estoque, no servidor e com o extrato (0097): compra, OS,
+ * venda do PDV e movimentação manual. (/produtos/saldos, do tempo em que o navegador lançava o estoque da compra e da
+ * OS, só vale enquanto o banco não tem a 0097.)
  * O código do produto é o sequencial da empresa (gerado pelo banco).
  *
  * Produto com variação: escolhe até 2 variações da empresa e, de cada uma, as opções que tem. Cada combinação
@@ -634,8 +637,14 @@ export async function atualizarPrecos(trx: Trx, itens: z.infer<typeof zPrecos>) 
   return listarProdutos(trx, [...new Set(itens.map((i) => i.id))]);
 }
 
-/** Saldo (+/-) e custos das compras, no produto ou na linha da grade; devolve os produtos como ficaram */
+/**
+ * Saldo (+/-) e custos das compras, no produto ou na linha da grade; devolve os produtos como ficaram. Era como o
+ * navegador lançava o estoque da compra e da OS: com o extrato (0097), quem lança é o servidor, e a rota recusa (uma
+ * tela aberta antes da atualização lançaria de novo o que o servidor já lançou).
+ */
 export async function atualizarSaldos(trx: Trx, itens: z.infer<typeof zSaldos>) {
+  if (await temExtrato(trx))
+    throw new ErroApi(410, 'O estoque da compra e da OS agora é lançado pelo servidor, junto com o documento. Atualize a página (F5) para continuar.', 'rota_antiga');
   // Sempre na mesma ordem (produto, linha da grade): duas transações com os mesmos produtos não se travam em ciclo
   const ordenados = [...itens].sort((a, b) => a.id.localeCompare(b.id) || (a.gradeId ?? '').localeCompare(b.gradeId ?? ''));
   for (const it of ordenados) {
@@ -670,9 +679,13 @@ export async function definirAtivo(trx: Trx, ids: string[], ativo: boolean) {
   await trx.updateTable('estoqueProdutos').set({ ativo }).where('id', 'in', ids).execute();
 }
 
-/** Exclui os produtos (a grade vai junto); devolve os ids removidos */
-/** Em uso como insumo na ficha técnica de outro produto, num kit, num item de ordem de serviço ou com movimentação de estoque, o produto não pode ser excluído */
+/**
+ * Exclui os produtos (a grade vai junto); devolve os ids removidos. Em uso como insumo na ficha técnica de outro
+ * produto, num kit, num item de ordem de serviço ou de compra, ou com histórico no estoque (extrato: vendas, compras,
+ * OS e movimentações), o produto não pode ser excluído: inative.
+ */
 export async function excluirProdutos(trx: Trx, ids: string[]) {
+  const extrato = await temExtrato(trx);
   for (const id of ids) {
     const padrao = `%${id}%`;
     // Ficha do produto ou de uma variação dele (linha da grade)
@@ -688,7 +701,9 @@ export async function excluirProdutos(trx: Trx, ids: string[]) {
     const kit = await trx.selectFrom('estoqueProdutos').select('nome').where('id', 'not in', ids).where(sql<boolean>`kit::text like ${padrao}`).executeTakeFirst();
     const os = await trx.selectFrom('ordensServico').select('numero').where(sql<boolean>`dados::text like ${padrao}`).executeTakeFirst();
     const compra = await trx.selectFrom('compras').select('numero').where(sql<boolean>`dados::text like ${padrao}`).executeTakeFirst();
-    const mov = await trx.selectFrom('estoqueMovimentacoes').select('id').where('produtoId', '=', id).executeTakeFirst();
+    const mov =
+      (await trx.selectFrom('estoqueMovimentacoes').select('id').where('produtoId', '=', id).executeTakeFirst()) ??
+      (extrato ? await trx.selectFrom('estoqueExtrato').select('id').where('produtoId', '=', id).executeTakeFirst() : undefined);
     if (!ficha && !kit && !os && !compra && !mov) continue;
     const { nome } = await trx.selectFrom('estoqueProdutos').select('nome').where('id', '=', id).executeTakeFirstOrThrow();
     throw conflito(
@@ -700,7 +715,7 @@ export async function excluirProdutos(trx: Trx, ids: string[]) {
             ? `Não é possível excluir "${nome}": está na ordem de serviço nº ${os.numero}. Inative se não quiser mais usar.`
             : compra
               ? `Não é possível excluir "${nome}": está na compra nº ${compra.numero}. Inative se não quiser mais usar.`
-              : `Não é possível excluir "${nome}": tem movimentações de estoque. Inative se não quiser mais usar.`,
+              : `Não é possível excluir "${nome}": tem movimentações de estoque (vendas, compras ou movimentações). Inative se não quiser mais usar.`,
     );
   }
   const removidos = await trx.deleteFrom('estoqueProdutos').where('id', 'in', ids).returning('id').execute();

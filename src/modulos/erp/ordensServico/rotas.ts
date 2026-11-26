@@ -31,11 +31,10 @@ ordensServicoRotas.put('/:id', async (req, res) => {
   res.json(await noTenant(req, (trx) => salvarOrdem(trx, id, d)));
 });
 
-// DELETE /api/ordens-servico/:id → exclui (recusa se houver pagamento recebido)
+// DELETE /api/ordens-servico/:id → exclui (recusa se houver pagamento recebido) e devolve o estoque: { saldos }
 ordensServicoRotas.delete('/:id', async (req, res) => {
   const id = validar(zUuid, req.params.id);
-  await noTenant(req, (trx) => excluirOrdem(trx, id));
-  res.status(204).end();
+  res.json(await noTenant(req, (trx) => excluirOrdem(trx, id)));
 });
 
 // POST /api/ordens-servico/importar { ordens } → traz as OS que estavam só no navegador (mantém id e número)

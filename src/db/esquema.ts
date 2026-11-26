@@ -1060,6 +1060,25 @@ export interface EstoqueMovimentacoesTabela extends ColunasTenant {
   quantidade: Percentual;
 }
 
+/**
+ * Extrato de estoque (migração 0097): uma linha por produto (ou linha da grade) que cada documento mexe — compra, venda
+ * do PDV, OS, movimentação manual ou o saldo anterior ao extrato. A soma das linhas é o saldo.
+ */
+export interface EstoqueExtratoTabela extends ColunasTenant {
+  origem: 'compra' | 'venda_pdv' | 'ordem_servico' | 'movimentacao' | 'implantacao';
+  origemId: string | null;
+  documento: Generated<string>;
+  descricao: Generated<string>;
+  data: Data;
+  momento: Date;
+  produtoId: string;
+  gradeId: string | null;
+  /** + entrada, − saída */
+  quantidade: Percentual;
+  custoUnitario: Percentual | null;
+  custoMedio: Percentual | null;
+}
+
 export interface EstoqueProdutoVariacoesTabela extends ColunasTenant {
   produtoId: string;
   posicao: number;
@@ -1113,6 +1132,7 @@ export interface Banco {
   estoqueProdutoOpcoes: EstoqueProdutoOpcoesTabela;
   estoqueProdutoGrade: EstoqueProdutoGradeTabela;
   estoqueMovimentacoes: EstoqueMovimentacoesTabela;
+  estoqueExtrato: EstoqueExtratoTabela;
   etiquetaModelos: EtiquetaModelosTabela;
   lancamentos: LancamentosTabela;
   lancamentoRateios: LancamentoRateiosTabela;

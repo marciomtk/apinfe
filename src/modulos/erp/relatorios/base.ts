@@ -19,11 +19,16 @@ export interface Coluna {
 }
 export type Valor = string | number | null;
 export type Linha = Record<string, Valor>;
-/** Agrupamento da tabela pela coluna `chave` ('' = sem agrupar); `mes` agrupa a coluna de data pelo mês */
+/**
+ * Agrupamento da tabela pela coluna `chave` ('' = sem agrupar); `mes` agrupa a coluna de data pelo mês. Agrupada, a
+ * coluna da chave sai das linhas (o valor está na linha do grupo), e também as de `ocultar` (o que o grupo já diz,
+ * ex.: agrupado por "código · produto", as colunas Código e Produto)
+ */
 export interface Agrupamento {
   chave: string;
   titulo: string;
   mes?: boolean;
+  ocultar?: string[];
 }
 export interface Destaque {
   rotulo: string;
@@ -77,6 +82,8 @@ export const zFiltroRelatorio = z
     origem: z.enum(['todas', 'pdv', 'os']).optional(),
     /** Curva ABC: pelo valor vendido ou pela quantidade */
     criterio: z.enum(['valor', 'quantidade']).optional(),
+    /** Histórico de movimentações do estoque: entradas, saídas ou as duas */
+    movimento: z.enum(['todas', 'entradas', 'saidas']).optional(),
   })
   .refine((f) => !f.de || !f.ate || f.de <= f.ate, { message: 'A data inicial é maior que a final', path: ['de'] });
 export type FiltroRelatorio = z.infer<typeof zFiltroRelatorio>;
@@ -96,6 +103,16 @@ export const comparar = (a: string, b: string) => a.localeCompare(b, 'pt-BR', { 
 export const brl = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export const SEM_AGRUPAR: Agrupamento = { chave: '', titulo: 'Sem agrupar' };
+
+/**
+ * Colunas que a tabela agrupada mostra: a do agrupamento sai (o valor está na linha do grupo), e as de `ocultar`.
+ * Pelo mês de uma data, a coluna fica (os dias são diferentes). A mesma regra da tela (data/relatoriosApi.ts).
+ */
+export function colunasVisiveis(colunas: Coluna[], a: Agrupamento | undefined) {
+  if (!a?.chave) return colunas;
+  const fora = new Set([...(a.mes ? [] : [a.chave]), ...(a.ocultar ?? [])]);
+  return colunas.filter((c) => !fora.has(c.chave));
+}
 export const NAO_INFORMADO = 'Não informado';
 
 export function textoPeriodo(f: FiltroRelatorio) {

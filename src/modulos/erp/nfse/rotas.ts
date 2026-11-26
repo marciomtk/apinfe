@@ -309,6 +309,7 @@ async function tomadorDe(trx: Trx, clienteId: string | null) {
 function conferir(d: Dados, competencia: string, ctx: Contexto, tomador: Awaited<ReturnType<typeof tomadorDe>>) {
   const campos: Record<string, string> = {};
   if (!d.cTribNac && !ctx.config.cTribNac) campos['dados.cTribNac'] = 'Escolha o código de tributação nacional';
+  if (!d.cNBS && !ctx.config.cNBS) campos['dados.cNBS'] = 'Escolha o item da NBS correspondente ao serviço prestado';
   if (!d.descricao) campos['dados.descricao'] = 'Descreva o serviço prestado';
   if (!(d.valor > 0)) campos['dados.valor'] = 'Informe o valor do serviço';
   if (d.descontoIncondicionado >= d.valor && d.valor > 0) campos['dados.descontoIncondicionado'] = 'O desconto tem de ser menor que o valor';

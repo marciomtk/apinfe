@@ -4597,7 +4597,7 @@ try {
       // Sem configuração: rascunho pode, emitir não
       assert.equal((await chamar('GET', '/configuracao-notas', tokA)).corpo.nfse, null);
       const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
-      const dados = (extra: Record<string, unknown> = {}) => ({ cTribNac: '140101', descricao: 'Revisão do veículo', valor: 150, aliquotaIss: null, ...extra });
+      const dados = (extra: Record<string, unknown> = {}) => ({ cTribNac: '140101', cNBS: '101011100', descricao: 'Revisão do veículo', valor: 150, aliquotaIss: null, ...extra });
       const r1 = await chamar('POST', '/nfse', tokA, { dataCompetencia: hoje, dados: dados() });
       assert.equal(r1.status, 200, JSON.stringify(r1.corpo));
       assert.equal(r1.corpo.situacao, 'rascunho');
@@ -4618,10 +4618,11 @@ try {
       assert.equal(salva.corpo.nfse.aliquotaIss, 2);
 
       // Validações antes de enviar
-      const zerada = await chamar('POST', '/nfse', tokA, { dataCompetencia: hoje, dados: dados({ valor: 0 }) });
+      const zerada = await chamar('POST', '/nfse', tokA, { dataCompetencia: hoje, dados: dados({ valor: 0, cNBS: '' }) });
       const zr = await chamar('POST', `/nfse/${zerada.corpo.id}/emitir`, tokA);
       assert.equal(zr.status, 400);
       assert.ok(zr.corpo.campos['dados.valor'], JSON.stringify(zr.corpo));
+      assert.ok(zr.corpo.campos['dados.cNBS'], 'sem NBS na nota nem na configuração: obrigatório');
       const futura = await chamar('POST', '/nfse', tokA, { dataCompetencia: '2099-01-01', dados: dados() });
       assert.ok((await chamar('POST', `/nfse/${futura.corpo.id}/emitir`, tokA)).corpo.campos.dataCompetencia);
       assert.equal((await chamar('DELETE', `/nfse/${zerada.corpo.id}`, tokA)).status, 204);
@@ -4648,6 +4649,7 @@ try {
       assert.equal(tag(x1, 'opSimpNac'), '3');
       assert.equal(tag(x1, 'regApTribSN'), '1');
       assert.equal(tag(x1, 'cTribNac'), '140101');
+      assert.equal(tag(x1, 'cNBS'), '101011100');
       assert.equal(tag(x1, 'vServ'), '150.00');
       assert.equal(tag(x1, 'pAliq'), '2.00', 'alíquota da configuração');
       assert.equal(tag(x1, 'tpRetISSQN'), '1');

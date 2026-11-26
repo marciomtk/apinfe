@@ -5,6 +5,7 @@ import { proximoNumero } from '../../../db/contexto.js';
 import { conflito, naoEncontrado } from '../../../core/erros.js';
 import { zUuid } from '../../../core/http.js';
 import { aplicarComissoes } from './comissoes.js';
+import { aplicarCustosOs } from '../estoque/custos.js';
 
 /*
  * Ordens de serviço. A API guarda a OS inteira: as colunas com regra ou busca (número, situação, cliente,
@@ -70,8 +71,10 @@ export async function salvarOrdem(trx: Trx, id: string, d: OsEntrada) {
   const itens = (l: unknown) => (Array.isArray(l) ? l.length : 0);
   if (d.situacao === 'concluida' && !itens(d.servicos) && !itens(d.produtos)) throw conflito('Informe ao menos um serviço ou produto para faturar a ordem de serviço.');
   const atual = await trx.selectFrom('ordensServico').select(['id', 'dados']).where('id', '=', id).executeTakeFirst();
-  // Comissão dos itens calculada aqui (o que o front mandar nesse campo é ignorado)
-  const campos = separar(await aplicarComissoes(trx, d, d.situacao === 'concluida', atual?.dados));
+  // Comissão e custo dos itens calculados aqui (o que o front mandar nesses campos é ignorado)
+  const concluida = d.situacao === 'concluida';
+  const comComissao = await aplicarComissoes(trx, d, concluida, atual?.dados);
+  const campos = separar(await aplicarCustosOs(trx, comComissao, concluida, atual?.dados));
   if (atual) {
     await trx.updateTable('ordensServico').set(campos).where('id', '=', id).execute();
   } else {

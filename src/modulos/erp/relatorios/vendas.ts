@@ -29,6 +29,7 @@ import {
   type Relatorio,
 } from './base.js';
 import { carregarParcelas, saldoParcela } from './financeiro.js';
+import { custosServicos, custosUnitarios } from '../estoque/custos.js';
 
 /*
  * Relatórios de Vendas (e a Curva ABC do Estoque), no formato da base (relatorios/base.ts).
@@ -49,6 +50,8 @@ interface ItemVenda {
   /** Produto (com a linha da grade) ou serviço; serviço sem cadastro: pela descrição */
   chave: string;
   produtoId: string | null;
+  gradeId: string | null;
+  servicoId: string | null;
   nome: string;
   vendedor: string;
   quantidade: number;
@@ -56,6 +59,11 @@ interface ItemVenda {
   bruto: number;
   desconto: number;
   liquido: number;
+  /** Custo unitário gravado na venda (0096); só com `comCusto` */
+  custo: number | null;
+  custoTotal: number;
+  /** Sem custo gravado (venda de antes da 0096): o custo de hoje */
+  estimado: boolean;
 }
 interface Venda {
   id: string;
@@ -75,9 +83,21 @@ interface Venda {
   itens: ItemVenda[];
 }
 
-type ItemPdv = { produtoId?: string; gradeId?: string | null; nome?: string; quantidade?: number; valor?: number };
+type ItemPdv = { produtoId?: string; gradeId?: string | null; nome?: string; quantidade?: number; valor?: number; custo?: number };
 type DadosPdv = { itens?: ItemPdv[]; desconto?: number; acrescimo?: number; cliente?: string; vendedorId?: string; vendedor?: string };
-type ItemOs = { produtoId?: string; gradeId?: string | null; servicoId?: string; descricao?: string; quantidade?: number; valorUnitario?: number; responsavelId?: string; responsavel?: string };
+type ItemOs = {
+  produtoId?: string;
+  gradeId?: string | null;
+  servicoId?: string;
+  descricao?: string;
+  quantidade?: number;
+  valorUnitario?: number;
+  responsavelId?: string;
+  responsavel?: string;
+  custo?: number;
+};
+/** Custo gravado no item (número), ou null para calcular (venda de antes de gravar o custo) */
+const custoGravado = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 type DadosOs = { servicos?: ItemOs[]; produtos?: ItemOs[]; desconto?: number; descontoTipo?: 'valor' | 'percentual'; clienteNome?: string; responsavel?: string };
 
 const dataBrasilia = (d: Date) => new Date(d.getTime() - 3 * 3_600_000).toISOString().slice(0, 10);
@@ -94,16 +114,19 @@ function totaisOs(d: DadosOs) {
 }
 
 /** Rateia o desconto e o líquido da venda entre os itens, pelo valor bruto de cada um */
-function ratear(itens: Omit<ItemVenda, 'desconto' | 'liquido'>[], bruto: number, desconto: number, liquido: number): ItemVenda[] {
+function ratear(itens: Omit<ItemVenda, 'desconto' | 'liquido' | 'custoTotal' | 'estimado'>[], bruto: number, desconto: number, liquido: number): ItemVenda[] {
   if (!itens.length) return [];
   const pesos = itens.map((i) => (bruto > 0 ? i.bruto / bruto : 1 / itens.length));
   const descontos = dividir(desconto, pesos);
   const liquidos = dividir(liquido, pesos);
-  return itens.map((i, k) => ({ ...i, desconto: descontos[k], liquido: liquidos[k] }));
+  return itens.map((i, k) => ({ ...i, desconto: descontos[k], liquido: liquidos[k], custoTotal: i.custo === null ? 0 : r2(i.custo * i.quantidade), estimado: false }));
 }
 
-/** Vendas do período (PDV e/ou OS concluídas com conta a receber), com os itens */
-async function carregarVendas(trx: Trx, f: { de: string; ate: string; origem?: FiltroRelatorio['origem'] }): Promise<Venda[]> {
+/**
+ * Vendas do período (PDV e/ou OS concluídas com conta a receber), com os itens. `comCusto`: o custo de cada item —
+ * o gravado na venda; sem ele (venda de antes de gravar o custo), o de hoje, marcado como estimado.
+ */
+async function carregarVendas(trx: Trx, f: { de: string; ate: string; origem?: FiltroRelatorio['origem']; comCusto?: boolean }): Promise<Venda[]> {
   const comPdv = f.origem !== 'os';
   const comOs = f.origem !== 'pdv';
   const [vendasPdv, ordens, usuarios] = await Promise.all([
@@ -138,7 +161,19 @@ async function carregarVendas(trx: Trx, f: { de: string; ate: string; origem?: F
     const brutos = (d.itens ?? []).map((i) => {
       const quantidade = num(i.quantidade);
       const unitario = num(i.valor);
-      return { tipo: 'produto' as const, chave: `${i.produtoId ?? ''}|${i.gradeId ?? ''}`, produtoId: i.produtoId ?? null, nome: i.nome?.trim() || 'Produto', vendedor, quantidade, unitario, bruto: r2(quantidade * unitario) };
+      return {
+        tipo: 'produto' as const,
+        chave: `${i.produtoId ?? ''}|${i.gradeId ?? ''}`,
+        produtoId: i.produtoId ?? null,
+        gradeId: i.gradeId ?? null,
+        servicoId: null,
+        nome: i.nome?.trim() || 'Produto',
+        vendedor,
+        quantidade,
+        unitario,
+        bruto: r2(quantidade * unitario),
+        custo: custoGravado(i.custo),
+      };
     });
     const bruto = r2(brutos.reduce((s, i) => s + i.bruto, 0));
     const desconto = num(d.desconto);
@@ -172,11 +207,14 @@ async function carregarVendas(trx: Trx, f: { de: string; ate: string; origem?: F
         tipo,
         chave: tipo === 'servico' ? i.servicoId || `desc:${nome.toLowerCase()}` : `${i.produtoId ?? ''}|${i.gradeId ?? ''}`,
         produtoId: tipo === 'produto' ? (i.produtoId ?? null) : null,
+        gradeId: tipo === 'produto' ? (i.gradeId ?? null) : null,
+        servicoId: tipo === 'servico' ? (i.servicoId ?? null) : null,
         nome,
         vendedor: vendedorDe(i),
         quantidade,
         unitario,
         bruto: r2(quantidade * unitario),
+        custo: custoGravado(i.custo),
       };
     };
     const brutos = [...(d.servicos ?? []).map((i) => item(i, 'servico')), ...(d.produtos ?? []).map((i) => item(i, 'produto'))];
@@ -198,7 +236,26 @@ async function carregarVendas(trx: Trx, f: { de: string; ate: string; origem?: F
       itens: ratear(brutos, bruto, desconto, liquido),
     });
   }
+  if (f.comCusto) await completarCustos(trx, vendas);
   return vendas.sort((a, b) => a.data.localeCompare(b.data) || a.origem.localeCompare(b.origem) || a.numero - b.numero);
+}
+
+/** Itens sem custo gravado (vendas de antes de gravar o custo): o custo de hoje, marcado como estimado */
+async function completarCustos(trx: Trx, vendas: Venda[]) {
+  const pendentes = vendas.flatMap((v) => v.itens.filter((i) => i.custo === null));
+  if (!pendentes.length) return;
+  const produtos = pendentes.filter((i) => i.tipo === 'produto' && i.produtoId);
+  const custos = await custosUnitarios(
+    trx,
+    produtos.map((i) => ({ produtoId: i.produtoId!, gradeId: i.gradeId, quantidade: i.quantidade })),
+  );
+  produtos.forEach((i, k) => (i.custo = custos[k] ?? 0));
+  const cadastro = await custosServicos(trx, pendentes.filter((i) => i.tipo === 'servico' && i.servicoId).map((i) => i.servicoId!));
+  for (const i of pendentes) {
+    if (i.custo === null) i.custo = i.servicoId ? (cadastro.get(i.servicoId) ?? 0) : 0;
+    i.custoTotal = r2(i.custo * i.quantidade);
+    i.estimado = true;
+  }
 }
 
 /** Cliente padrão do PDV ("CONSUMIDOR NÃO INFORMADO"): fora dos rankings de clientes */
@@ -879,6 +936,153 @@ async function curvaAbc(c: Ctx, chave: string, titulo: string): Promise<Relatori
   };
 }
 
+/* ============================== Custo, margem e lucro ============================== */
+
+const margem = (lucro: number, liquido: number) => (liquido ? r2((lucro / liquido) * 100) : 0);
+
+/** Aviso nos destaques quando há item de venda antiga (sem custo gravado: usado o de hoje) */
+function avisoEstimado(itens: ItemVenda[]) {
+  const n = itens.filter((i) => i.estimado).length;
+  return n ? `${n.toLocaleString('pt-BR')} ${n === 1 ? 'item vendido' : 'itens vendidos'} antes de gravar o custo (usado o custo de hoje)` : undefined;
+}
+
+/** Análise do custo da mercadoria vendida (CMV): custo, preço médio e lucro de cada produto vendido */
+async function cmv(c: Ctx, chave: string, titulo: string): Promise<Relatorio> {
+  const { de, ate } = exigirPeriodo(c.f);
+  const itens = itensDe(await carregarVendas(c.trx, { de, ate, origem: c.f.origem, comCusto: true }), 'produto').map((x) => x.i);
+  // Categoria do produto (cadastro), para agrupar
+  const ids = [...new Set(itens.map((i) => i.produtoId).filter((x): x is string => !!x))];
+  const categoriaDe = new Map<string, string>();
+  for (const lote of lotes(ids))
+    for (const p of await c.trx.selectFrom('estoqueProdutos as p').leftJoin('estoqueCategorias as cat', 'cat.id', 'p.categoriaId').select(['p.id', 'cat.nome']).where('p.id', 'in', lote).execute())
+      categoriaDe.set(p.id, p.nome ?? 'Sem categoria');
+  const acc = new Map<string, { produto: string; categoria: string; quantidade: number; custoTotal: number; bruto: number; liquido: number }>();
+  for (const i of itens) {
+    const a = acc.get(i.chave) ?? { produto: i.nome, categoria: (i.produtoId && categoriaDe.get(i.produtoId)) || 'Sem categoria', quantidade: 0, custoTotal: 0, bruto: 0, liquido: 0 };
+    a.quantidade = r3(a.quantidade + i.quantidade);
+    a.custoTotal = r2(a.custoTotal + i.custoTotal);
+    a.bruto = r2(a.bruto + i.bruto);
+    a.liquido = r2(a.liquido + i.liquido);
+    acc.set(i.chave, a);
+  }
+  const linhas: Linha[] = [...acc.values()]
+    .map((a) => {
+      const lucro = r2(a.liquido - a.custoTotal);
+      return {
+        produto: a.produto,
+        categoria: a.categoria,
+        quantidade: a.quantidade,
+        custoMedio: a.quantidade ? r2(a.custoTotal / a.quantidade) : 0,
+        custoTotal: a.custoTotal,
+        unitarioMedio: a.quantidade ? r2(a.liquido / a.quantidade) : 0,
+        bruto: a.bruto,
+        liquido: a.liquido,
+        lucro,
+        margem: margem(lucro, a.liquido),
+      };
+    })
+    .sort((a, b) => b.custoTotal - a.custoTotal || comparar(a.produto, b.produto));
+  const custo = soma(linhas, 'custoTotal');
+  const liquido = soma(linhas, 'liquido');
+  const lucro = r2(liquido - custo);
+  return {
+    chave,
+    titulo,
+    info: infoVendas(c),
+    colunas: [
+      { chave: 'produto', titulo: 'Produto', tipo: 'texto' },
+      { chave: 'quantidade', titulo: 'Quantidade', tipo: 'quantidade', soma: true },
+      { chave: 'custoMedio', titulo: 'Custo médio (R$)', tipo: 'moeda' },
+      { chave: 'custoTotal', titulo: 'Custo total (R$)', tipo: 'moeda', soma: true },
+      { chave: 'unitarioMedio', titulo: 'Valor unitário médio (R$)', tipo: 'moeda' },
+      { chave: 'bruto', titulo: 'Valor bruto (R$)', tipo: 'moeda', soma: true },
+      { chave: 'liquido', titulo: 'Valor líquido (R$)', tipo: 'moeda', soma: true },
+      { chave: 'lucro', titulo: 'Lucro bruto (R$)', tipo: 'moeda', soma: true },
+      { chave: 'margem', titulo: 'Margem (%)', tipo: 'percentual' },
+    ],
+    linhas,
+    agrupamentos: [SEM_AGRUPAR, { chave: 'categoria', titulo: 'Categoria' }],
+    destaques: [
+      { rotulo: 'Custo da mercadoria vendida', valor: custo, tipo: 'moeda', tom: 'saida', detalhe: avisoEstimado(itens) },
+      { rotulo: 'Valor líquido', valor: liquido, tipo: 'moeda', tom: 'entrada' },
+      { rotulo: 'Lucro bruto', valor: lucro, tipo: 'moeda', tom: lucro < 0 ? 'alerta' : undefined },
+      { rotulo: 'Margem', valor: margem(lucro, liquido), tipo: 'percentual' },
+    ],
+    vazio: 'Nenhum produto vendido no período.',
+  };
+}
+
+/**
+ * Lucro bruto e margem por mês (gráfico) e Situação de custo, margem e lucro por mês (tabela): o líquido das vendas,
+ * o custo dos itens (produtos e serviços), o lucro bruto (líquido − custo) e a margem (lucro ÷ líquido)
+ */
+async function lucroPorMes(c: Ctx, chave: string, titulo: string, comGrafico: boolean): Promise<Relatorio> {
+  const { de, ate } = exigirPeriodo(c.f);
+  const vendas = await carregarVendas(c.trx, { de, ate, origem: c.f.origem, comCusto: true });
+  const porMes = new Map(mesesEntre(de, ate).map((m) => [m, { mes: m, vendas: 0, itens: 0, custo: 0, bruto: 0, liquido: 0, lucro: 0, margem: 0 }]));
+  for (const v of vendas) {
+    const l = porMes.get(v.data.slice(0, 7));
+    if (!l) continue;
+    l.vendas += 1;
+    l.itens = r3(l.itens + v.itens.reduce((s, i) => s + i.quantidade, 0));
+    l.custo = r2(l.custo + v.itens.reduce((s, i) => s + i.custoTotal, 0));
+    l.bruto = r2(l.bruto + v.bruto);
+    l.liquido = r2(l.liquido + v.liquido);
+  }
+  for (const l of porMes.values()) {
+    l.lucro = r2(l.liquido - l.custo);
+    l.margem = margem(l.lucro, l.liquido);
+  }
+  const linhas = [...porMes.values()];
+  const custo = soma(linhas, 'custo');
+  const liquido = soma(linhas, 'liquido');
+  const lucro = r2(liquido - custo);
+  const todosItens = vendas.flatMap((v) => v.itens);
+  return {
+    chave,
+    titulo,
+    info: infoVendas(c),
+    colunas: [
+      { chave: 'mes', titulo: 'Mês', tipo: 'mes' },
+      ...(comGrafico
+        ? []
+        : [
+            { chave: 'vendas', titulo: 'Vendas', tipo: 'inteiro' as const, soma: true },
+            { chave: 'itens', titulo: 'Itens', tipo: 'quantidade' as const, soma: true },
+          ]),
+      { chave: 'custo', titulo: 'Custo (R$)', tipo: 'moeda', soma: true },
+      ...(comGrafico ? [] : [{ chave: 'bruto', titulo: 'Valor bruto (R$)', tipo: 'moeda' as const, soma: true }]),
+      { chave: 'liquido', titulo: 'Valor líquido (R$)', tipo: 'moeda', soma: true },
+      { chave: 'lucro', titulo: 'Lucro bruto (R$)', tipo: 'moeda', soma: true },
+      { chave: 'margem', titulo: 'Margem (%)', tipo: 'percentual' },
+    ],
+    linhas: vendas.length ? linhas : [],
+    agrupamentos: [SEM_AGRUPAR],
+    destaques: [
+      { rotulo: 'Valor líquido', valor: liquido, tipo: 'moeda', tom: 'entrada' },
+      { rotulo: 'Custo', valor: custo, tipo: 'moeda', tom: 'saida', detalhe: avisoEstimado(todosItens) },
+      { rotulo: 'Lucro bruto', valor: lucro, tipo: 'moeda', tom: lucro < 0 ? 'alerta' : undefined },
+      { rotulo: 'Margem', valor: margem(lucro, liquido), tipo: 'percentual' },
+    ],
+    ...(comGrafico
+      ? {
+          grafico: {
+            tipo: 'colunas' as const,
+            eixo: 'mes',
+            alternar: true,
+            series: [
+              { chave: 'lucro', titulo: 'Lucro bruto' },
+              { chave: 'margem', titulo: 'Margem (%)' },
+              { chave: 'liquido', titulo: 'Valor líquido' },
+              { chave: 'custo', titulo: 'Custo' },
+            ],
+          },
+        }
+      : {}),
+    vazio: 'Nenhuma venda no período.',
+  };
+}
+
 /* ============================== Catálogo ============================== */
 
 /** Os relatórios de Vendas (e a Curva ABC): chave = endereço da tela; título = nome no catálogo */
@@ -895,6 +1099,9 @@ export const RELATORIOS_VENDAS: { chave: string; titulo: string; gerar: Gerador 
   { chave: 'situacao-financeira-por-cliente-e-servico', titulo: 'Situação financeira por cliente e serviço', gerar: situacaoClienteServico },
   { chave: 'total-de-vendas-por-mes', titulo: 'Total de vendas por mês', gerar: totalPorMes },
   { chave: 'curva-abc', titulo: 'Curva ABC', gerar: curvaAbc },
+  { chave: 'analise-do-custo-da-mercadoria-vendida-cmv', titulo: 'Análise do custo da mercadoria vendida (CMV)', gerar: cmv },
+  { chave: 'grafico-de-lucro-bruto-e-margem-por-mes', titulo: 'Gráfico de lucro bruto e margem por mês', gerar: (c, k, t) => lucroPorMes(c, k, t, true) },
+  { chave: 'situacao-de-custo-margem-e-lucro-por-mes', titulo: 'Situação de custo, margem e lucro por mês', gerar: (c, k, t) => lucroPorMes(c, k, t, false) },
 ];
 
 /** Gera o relatório de Vendas `chave` com os filtros (hoje = data de Brasília) */

@@ -3148,6 +3148,98 @@ try {
     assert.equal((await chamar('GET', '/relatorios/estoque/nao-existe', tokA)).status, 404);
   });
 
+  await passo('ERP: custo do item vendido (gravado na venda do PDV e na OS concluída; kit e ficha técnica; CMV, lucro e margem)', async () => {
+    type Rel = { linhas: Record<string, string | number | null>[]; destaques: { rotulo: string; valor: number; detalhe?: string }[] };
+    const rel = async (chave: string, q: string) => {
+      const r = await chamar('GET', `/relatorios/vendas/${chave}?${q}`, tokA);
+      assert.equal(r.status, 200, `${chave}: ${JSON.stringify(r.corpo)}`);
+      return r.corpo as Rel;
+    };
+    const hoje = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
+    const dia = `de=${hoje}&ate=${hoje}`;
+    const eu = ((await chamar('GET', '/usuarios', tokA)).corpo as { id: string; nome: string; voce: boolean }[]).find((u) => u.voce)!;
+    const produto = async (corpo: Record<string, unknown>) => {
+      const r = await chamar('POST', '/produtos', tokA, { unidade: 'Unidade (UN)', ...corpo });
+      assert.equal(r.status, 201, JSON.stringify(r.corpo));
+      return r.corpo.id as string;
+    };
+    const insumo = await produto({ nome: 'CUSTO INSUMO', valor: 10 });
+    const peca = await produto({ nome: 'CUSTO PECA', valor: 50 });
+    const kit = await produto({ nome: 'CUSTO KIT', formato: 'kit', valor: 80, kit: [{ produtoId: peca, quantidade: 1, valorUnitario: 50 }, { produtoId: insumo, quantidade: 2, valorUnitario: 10 }] });
+    // Lanche sem controle de estoque: consome a ficha (1 insumo rende 2 lanches)
+    const lanche = await produto({ nome: 'CUSTO LANCHE', valor: 20, controlaEstoque: false, fichaTecnica: { rendimento: 2, nos: [{ id: 'i', tipo: 'insumo', produtoId: insumo, quantidade: 1 }] } });
+    const custo = (id: string, custoMedio: number, estoque = 0) => chamar('POST', '/produtos/saldos', tokA, [{ id, estoque, custoMedio }]);
+    await custo(insumo, 4, 50);
+    await custo(peca, 30, 10);
+
+    // Venda no PDV: peça 50 + kit 80 + 2 lanches 40 = 170
+    const gaveta = ((await chamar('GET', '/caixa', tokA)).corpo as { contaId: string; valorGaveta: number; sessao: { id: string } | null }[])[0];
+    const sessao = gaveta.sessao?.id ?? ((await chamar('POST', '/caixa/abrir', tokA, { contaId: gaveta.contaId, valor: gaveta.valorGaveta })).corpo as { id: string }).id;
+    const dinheiro = ((await chamar('GET', '/formas-pagamento', tokA)).corpo as { id: string; meioNfe: string; nome: string }[]).find((f) => f.meioNfe === '01')!;
+    const vendaId = randomUUID();
+    const venda = await chamar('POST', `/caixa/sessoes/${sessao}/vendas-pdv`, tokA, {
+      id: vendaId,
+      itens: [
+        { produtoId: peca, nome: 'CUSTO PECA', quantidade: 1, valor: 50 },
+        { produtoId: kit, nome: 'CUSTO KIT', quantidade: 1, valor: 80 },
+        { produtoId: lanche, nome: 'CUSTO LANCHE', quantidade: 2, valor: 20 },
+      ],
+      total: 170,
+      pagamentos: [{ formaPagamentoId: dinheiro.id, nome: dinheiro.nome, valor: 170 }],
+      cliente: 'CONSUMIDOR NÃO INFORMADO',
+      responsavel: eu.nome,
+    });
+    assert.equal(venda.status, 201, JSON.stringify(venda.corpo));
+    // Custo gravado em cada item: peça 30; kit = peça 30 + 2 insumos de 4 = 38; lanche = meio insumo = 2
+    const gravada = (await chamar('GET', `/caixa/vendas-pdv/${vendaId}`, tokA)).corpo as { itens: { nome: string; custo: number }[] };
+    assert.deepEqual(gravada.itens.map((i) => [i.nome, i.custo]), [['CUSTO PECA', 30], ['CUSTO KIT', 38], ['CUSTO LANCHE', 2]]);
+
+    // A peça fica mais cara depois: a venda continua com o custo da hora (30)
+    await custo(peca, 99);
+    const cmv = await rel('analise-do-custo-da-mercadoria-vendida-cmv', `${dia}&origem=pdv`);
+    const linha = (nome: string) => cmv.linhas.find((l) => l.produto === nome)!;
+    assert.deepEqual([linha('CUSTO PECA').custoTotal, linha('CUSTO PECA').lucro, linha('CUSTO PECA').margem], [30, 20, 40]);
+    assert.deepEqual([linha('CUSTO KIT').custoTotal, linha('CUSTO LANCHE').quantidade, linha('CUSTO LANCHE').custoMedio, linha('CUSTO LANCHE').custoTotal], [38, 2, 2, 4]);
+
+    // Venda antiga (sem custo gravado): usa o custo de hoje e avisa (simulado tirando o custo do kit, sem o gatilho)
+    await pool.query('alter table vendas_pdv disable trigger vendas_pdv_custos');
+    await pool.query(`update vendas_pdv set dados = jsonb_set(dados, '{itens,1}', (dados->'itens'->1) - 'custo') where id = $1`, [vendaId]);
+    await pool.query('alter table vendas_pdv enable trigger vendas_pdv_custos');
+    const antiga = await rel('analise-do-custo-da-mercadoria-vendida-cmv', `${dia}&origem=pdv`);
+    assert.equal(antiga.linhas.find((l) => l.produto === 'CUSTO KIT')!.custoTotal, 107, 'custo de hoje: peça 99 + 2 insumos de 4');
+    assert.match(antiga.destaques.find((d) => d.rotulo === 'Custo da mercadoria vendida')!.detalhe ?? '', /1 item vendido antes de gravar o custo/);
+
+    // OS concluída: produto pelo custo de hoje (99) e serviço pelo custo do cadastro (25); editada concluída, mantém
+    const servico = (await chamar('POST', '/servicos', tokA, { descricao: 'CUSTO SERVICO', valor: 100, custo: 25 })).corpo.id as string;
+    const conta = ((await chamar('GET', '/contas-financeiras', tokA)).corpo as { id: string; padrao: boolean }[]).find((c) => c.padrao)!.id;
+    const catRec = ((await chamar('GET', '/categorias-financeiras', tokA)).corpo as { id: string; tipo: string; paiId: string | null }[]).find((c) => c.tipo === 'receita' && c.paiId)!.id;
+    const receita = (await chamar('POST', '/lancamentos', tokA, { tipo: 'receita', competencia: hoje, descricao: 'OS custo', valor: 150, categoriaId: catRec, contaId: conta, parcelas: [{ numero: 1, vencimento: hoje, valor: 150 }] })).corpo.id;
+    const osId = randomUUID();
+    const os = {
+      id: osId, numero: 0, situacao: 'concluida', dataInicio: hoje, dataConclusao: hoje, receitaId: receita,
+      servicos: [{ id: 's1', servicoId: servico, descricao: 'CUSTO SERVICO', quantidade: 1, valorUnitario: 100, custo: 1 }],
+      produtos: [{ id: 'p1', produtoId: peca, descricao: 'CUSTO PECA', quantidade: 1, valorUnitario: 50 }],
+    };
+    const salva = (await chamar('PUT', `/ordens-servico/${osId}`, tokA, os)).corpo as { servicos: { custo?: number }[]; produtos: { custo?: number }[] };
+    assert.deepEqual([salva.servicos[0].custo, salva.produtos[0].custo], [25, 99], 'o custo mandado pelo front é ignorado');
+    await custo(peca, 10);
+    const editada = (await chamar('PUT', `/ordens-servico/${osId}`, tokA, { ...os, ...salva, observacoes: 'editada' })).corpo as { produtos: { custo?: number }[] };
+    assert.equal(editada.produtos[0].custo, 99, 'OS concluída editada mantém o custo da conclusão');
+    // Lucro e margem do mês incluem a OS (150 − 25 − 99) e a venda
+    const porMes = await rel('situacao-de-custo-margem-e-lucro-por-mes', `${dia}&origem=os`);
+    assert.deepEqual(porMes.linhas.filter((l) => Number(l.vendas) > 0).map((l) => [l.vendas, l.custo, l.liquido, l.lucro, l.margem]), [[1, 124, 150, 26, 17.33]]);
+    const grafico = await rel('grafico-de-lucro-bruto-e-margem-por-mes', `${dia}&origem=os`);
+    assert.equal(grafico.destaques.find((d) => d.rotulo === 'Lucro bruto')?.valor, 26);
+    // Reaberta, a OS fica sem custo (ao concluir de novo, vale o de então)
+    const reaberta = (await chamar('PUT', `/ordens-servico/${osId}`, tokA, { ...os, situacao: 'andamento' })).corpo as { produtos: { custo?: number }[] };
+    assert.equal(reaberta.produtos[0].custo, undefined);
+
+    if (!gaveta.sessao) {
+      const s = (await chamar('GET', `/caixa/sessoes/${sessao}`, tokA)).corpo as { sistema: number };
+      assert.equal((await chamar('POST', `/caixa/sessoes/${sessao}/fechar`, tokA, { conferido: s.sistema })).status, 200);
+    }
+  });
+
   await passo('ERP: anexos no bucket privado do R2 (envio, link assinado, exclusão junto com o lançamento)', async () => {
     const { createServer: criarHttp } = await import('node:http');
     const objetos = new Map<string, Buffer>();

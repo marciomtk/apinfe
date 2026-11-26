@@ -59,6 +59,8 @@ export const RELATORIOS_AGENDAVEIS: RelatorioAgendavel[] = [
       ['situacao-dos-orcamentos', 'orcamento', 'Data do orçamento'],
       ['situacao-financeira-por-cliente-e-servico', 'conclusao', 'Conclusão da OS'],
       ['curva-abc', 'venda', 'Data da venda'],
+      ['analise-do-custo-da-mercadoria-vendida-cmv', 'venda', 'Data da venda'],
+      ['situacao-de-custo-margem-e-lucro-por-mes', 'venda', 'Data da venda'],
     ] as const
   ).map(([chave, tipo, nome]) => ({ chave, nome: RELATORIOS_VENDAS.find((r) => r.chave === chave)!.titulo, tiposPeriodo: [{ chave: tipo, nome }] })),
   // Compras (relatorios/compras.ts): os de tabela (o gráfico por mês fica só na tela)

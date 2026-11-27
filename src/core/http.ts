@@ -56,7 +56,8 @@ export function cors(origens: string[]) {
     if (origem && origens.includes(origem)) {
       res.setHeader('Access-Control-Allow-Origin', origem);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      // X-Pdv-Token: o token do PDV instalado (aplicativo da frente de caixa)
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Pdv-Token');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
     if (req.method === 'OPTIONS') return res.sendStatus(204);

@@ -906,6 +906,24 @@ export interface BalancasTabela extends ColunasTenant {
   ativo: Generated<boolean>;
 }
 
+/** PDVs instalados (0099): frente de caixa do aplicativo Electron, com série de NFC-e própria e vínculo com a máquina */
+export interface PdvsInstaladosTabela extends ColunasTenant {
+  nome: string;
+  serie: number;
+  /** bigint chega como string */
+  ultimoNumero: ColumnType<string, number | string | undefined, number | string>;
+  ativo: Generated<boolean>;
+  tokenHash: ColumnType<string | null, string | null | undefined, string | null>;
+  maquinaId: ColumnType<string | null, string | null | undefined, string | null>;
+  maquinaNome: ColumnType<string | null, string | null | undefined, string | null>;
+  maquinaSistema: ColumnType<string | null, string | null | undefined, string | null>;
+  appVersao: ColumnType<string | null, string | null | undefined, string | null>;
+  vinculadoEm: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  vinculadoPor: ColumnType<string | null, string | null | undefined, string | null>;
+  ultimoContatoEm: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  primeiraInstalacaoEm: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+}
+
 /** Cobrança Pix com QR Code gerada num provedor (frente de caixa) */
 export interface CobrancasPixTabela extends ColunasTenant {
   provedor: string;
@@ -1180,6 +1198,7 @@ export interface Banco {
   integracoes: IntegracoesTabela;
   configuracaoEtiquetaBalanca: ConfiguracaoEtiquetaBalancaTabela;
   balancas: BalancasTabela;
+  pdvsInstalados: PdvsInstaladosTabela;
   cobrancasPix: CobrancasPixTabela;
   compras: ComprasTabela;
   agendamentosRelatorio: AgendamentosRelatorioTabela;

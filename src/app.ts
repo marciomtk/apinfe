@@ -24,6 +24,7 @@ import { configuracaoNotasRotas } from './modulos/erp/configuracaoNotas/rotas.js
 import { configuracaoPdvRotas } from './modulos/erp/configuracaoPdv/rotas.js';
 import { integracoesRotas } from './modulos/erp/integracoes/rotas.js';
 import { perifericosRotas } from './modulos/erp/perifericos/rotas.js';
+import { pdvsInstaladosRotas } from './modulos/erp/pdvsInstalados/rotas.js';
 import { pixRotas } from './modulos/erp/pix/rotas.js';
 import { notasRecebidasRotas } from './modulos/erp/notasRecebidas/rotas.js';
 import { nfseRotas } from './modulos/erp/nfse/rotas.js';
@@ -114,6 +115,7 @@ export function criarApp(opcoes: { rotasFiscais?: Router } = {}) {
   erp.use('/certificado', certificadoRotas);
   erp.use('/configuracao-notas', configuracaoNotasRotas);
   erp.use('/configuracao-pdv', configuracaoPdvRotas);
+  erp.use('/pdvs-instalados', pdvsInstaladosRotas);
   erp.use('/integracoes', integracoesRotas);
   erp.use('/perifericos', perifericosRotas);
   erp.use('/pix', pixRotas);

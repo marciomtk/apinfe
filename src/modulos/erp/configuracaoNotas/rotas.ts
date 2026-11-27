@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { exigirAdministrador } from '../../../core/auth/middleware.js';
 import { cifrar } from '../../../core/cifra.js';
-import { requisicaoInvalida } from '../../../core/erros.js';
+import { conflito, requisicaoInvalida } from '../../../core/erros.js';
 import { noTenant, validar } from '../../../core/http.js';
 import type { Trx } from '../../../db/contexto.js';
 import { zConfigNfse } from '../nfse/configuracao.js';
@@ -70,6 +70,10 @@ configuracaoNotasRotas.put('/nfce', exigirAdministrador, async (req, res) => {
     await noTenant(req, async (trx) => {
       const atual = await trx.selectFrom('configuracaoNotas').select('nfceCscCifrado').executeTakeFirst();
       if (!csc && !atual?.nfceCscCifrado) throw requisicaoInvalida('Informe o CSC', { csc: 'Campo obrigatório' });
+      // A série do PDV online não pode ser a de um PDV instalado (cada um numera a sua)
+      const instalado = await trx.selectFrom('pdvsInstalados').select('nome').where('serie', '=', Number(d.serie || 1)).executeTakeFirst();
+      if (instalado)
+        throw conflito(`A série ${Number(d.serie || 1)} é do PDV instalado "${instalado.nome}". O PDV online precisa de uma série só dele.`, { serie: `Série do PDV "${instalado.nome}"` });
       await gravar(trx, { nfce: JSON.stringify(d), ...(csc ? { nfceCscCifrado: cifrar(csc) } : {}) });
       return ler(trx);
     }),

@@ -2422,6 +2422,83 @@ try {
     assert.equal(impB.nfe, null);
   });
 
+  await passo('ERP: PDVs instalados (série própria, diferente da do PDV online; vínculo da máquina por token; numeração do terminal só cresce)', async () => {
+    type Pdv = { id: string; nome: string; serie: number; ultimoNumero: number; proximoNumero: number; ativo: boolean; instalado: boolean; vinculado: boolean; maquina: { nome: string; sistema: string; appVersao: string } | null };
+    const terminal = async (rota: string, token: string, tokPdv: string, corpo: unknown = {}) => {
+      const r = await fetch(`${base}/pdvs-instalados/terminal/${rota}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'x-pdv-token': tokPdv },
+        body: JSON.stringify(corpo),
+      });
+      return { status: r.status, corpo: await r.json() };
+    };
+    // A série do PDV online da empresa A é a 2 (passo anterior); a B não configurou: a 1
+    assert.deepEqual((await chamar('GET', '/pdvs-instalados', tokA)).corpo, { serieOnline: 2, pdvs: [] });
+    const online = await chamar('POST', '/pdvs-instalados', tokA, { nome: 'Caixa 01', serie: 2 });
+    assert.equal(online.status, 409, 'série do PDV online');
+    assert.ok(online.corpo.campos.serie);
+    const c1 = await chamar('POST', '/pdvs-instalados', tokA, { nome: 'Caixa 01', serie: 10 });
+    assert.equal(c1.status, 201, JSON.stringify(c1.corpo));
+    assert.deepEqual([c1.corpo.ultimoNumero, c1.corpo.proximoNumero, c1.corpo.vinculado, c1.corpo.instalado, c1.corpo.maquina], [0, 1, false, false, null]);
+    assert.equal((await chamar('POST', '/pdvs-instalados', tokA, { nome: 'Caixa 02', serie: 10 })).status, 409, 'série repetida');
+    assert.equal((await chamar('POST', '/pdvs-instalados', tokA, { nome: 'CAIXA 01', serie: 20 })).status, 409, 'nome repetido');
+    assert.ok((await chamar('POST', '/pdvs-instalados', tokA, { nome: 'Caixa 02', serie: 890 })).corpo.campos.serie, 'série reservada pela SEFAZ');
+    const c2 = await chamar('POST', '/pdvs-instalados', tokA, { nome: 'Caixa 02', serie: 11, ultimoNumero: 500 });
+    assert.equal(c2.corpo.proximoNumero, 501, 'veio de outro sistema');
+    // Antes de instalar, série e número ainda mudam
+    const c2e = await chamar('PUT', `/pdvs-instalados/${c2.corpo.id}`, tokA, { nome: 'Caixa 02', serie: 12, ultimoNumero: 450 });
+    assert.deepEqual([c2e.status, c2e.corpo.serie, c2e.corpo.ultimoNumero], [200, 12, 450]);
+    // O PDV online não pode pegar a série de um PDV instalado
+    const cfg = await chamar('PUT', '/configuracao-notas/nfce', tokA, { jaEmite: true, idCsc: '000002', csc: '', serie: '10', ultimoNumero: '150' });
+    assert.deepEqual([cfg.status, !!cfg.corpo.campos?.serie], [409, true], 'série do Caixa 01');
+    // Outra empresa não vê nem mexe
+    assert.deepEqual((await chamar('GET', '/pdvs-instalados', tokB)).corpo, { serieOnline: 1, pdvs: [] });
+    assert.equal((await chamar('DELETE', `/pdvs-instalados/${c1.corpo.id}`, tokB)).status, 404);
+    assert.equal((await chamar('POST', `/pdvs-instalados/${c1.corpo.id}/vincular`, tokB, { maquinaId: 'maq-b' })).status, 404);
+
+    // Instalação: a máquina escolhe o PDV e recebe o token (uma vez só)
+    const maq1 = { maquinaId: 'maq-1', maquinaNome: 'CAIXA-01-PC', maquinaSistema: 'Windows 11', appVersao: '1.0.0' };
+    const v1 = await chamar('POST', `/pdvs-instalados/${c1.corpo.id}/vincular`, tokA, maq1);
+    assert.equal(v1.status, 200, JSON.stringify(v1.corpo));
+    assert.match(v1.corpo.token, /^pdv_[\w-]{43}$/);
+    assert.deepEqual([v1.corpo.pdv.vinculado, v1.corpo.pdv.instalado, v1.corpo.pdv.maquina], [true, true, { nome: 'CAIXA-01-PC', sistema: 'Windows 11', appVersao: '1.0.0' }]);
+    const listaTexto = JSON.stringify((await chamar('GET', '/pdvs-instalados', tokA)).corpo);
+    assert.ok(!listaTexto.includes(v1.corpo.token) && !listaTexto.includes('tokenHash') && !listaTexto.includes('maq-1'), 'token, hash e id da máquina não saem');
+    assert.equal((await chamar('POST', `/pdvs-instalados/${c2.corpo.id}/vincular`, tokA, maq1)).status, 409, 'a máquina já tem PDV');
+    assert.equal((await chamar('POST', `/pdvs-instalados/${c1.corpo.id}/vincular`, tokA, { ...maq1, maquinaId: 'maq-2' })).status, 409, 'o PDV já está em outra máquina');
+    // Reinstalar na mesma máquina troca o token
+    const v1b = await chamar('POST', `/pdvs-instalados/${c1.corpo.id}/vincular`, tokA, { ...maq1, appVersao: '1.0.1' });
+    assert.equal(v1b.status, 200);
+    assert.notEqual(v1b.corpo.token, v1.corpo.token);
+    const antigo = await terminal('conferir', tokA, v1.corpo.token);
+    assert.deepEqual([antigo.status, antigo.corpo.codigo], [403, 'terminal_desvinculado'], 'token antigo não vale');
+    const conf = await terminal('conferir', tokA, v1b.corpo.token, { appVersao: '1.0.2' });
+    assert.deepEqual([conf.status, conf.corpo.nome, conf.corpo.serie, conf.corpo.proximoNumero, conf.corpo.maquina.appVersao], [200, 'Caixa 01', 10, 1, '1.0.2']);
+    assert.equal((await terminal('conferir', tokB, v1b.corpo.token)).status, 403, 'token de outra empresa');
+    // A numeração é do terminal e só cresce
+    assert.equal((await terminal('numeracao', tokA, v1b.corpo.token, { ultimoNumero: 5 })).corpo.ultimoNumero, 5);
+    assert.equal((await terminal('numeracao', tokA, v1b.corpo.token, { ultimoNumero: 3 })).corpo.ultimoNumero, 5, 'não volta');
+    // Depois de instalado: série e número travados; nome e situação mudam
+    assert.equal((await chamar('PUT', `/pdvs-instalados/${c1.corpo.id}`, tokA, { nome: 'Caixa 01', serie: 13, ultimoNumero: 5 })).status, 409, 'série travada');
+    assert.equal((await chamar('PUT', `/pdvs-instalados/${c1.corpo.id}`, tokA, { nome: 'Caixa 01', serie: 10, ultimoNumero: 0 })).status, 409, 'número travado');
+    const inativo = await chamar('PUT', `/pdvs-instalados/${c1.corpo.id}`, tokA, { nome: 'Caixa da frente', serie: 10, ultimoNumero: 5, ativo: false });
+    assert.deepEqual([inativo.status, inativo.corpo.nome, inativo.corpo.ativo, inativo.corpo.vinculado], [200, 'Caixa da frente', false, true]);
+    // Exclusão: só o que nunca foi instalado
+    assert.equal((await chamar('DELETE', `/pdvs-instalados/${c1.corpo.id}`, tokA)).status, 409, 'instalado não se exclui');
+    assert.equal((await chamar('DELETE', `/pdvs-instalados/${c2.corpo.id}`, tokA)).status, 204);
+    // Desvincular no site: a máquina deixa de emitir; o número continua
+    const desv = await chamar('POST', `/pdvs-instalados/${c1.corpo.id}/desvincular`, tokA);
+    assert.deepEqual([desv.status, desv.corpo.vinculado, desv.corpo.maquina, desv.corpo.ultimoNumero, desv.corpo.instalado], [200, false, null, 5, true]);
+    assert.equal((await terminal('conferir', tokA, v1b.corpo.token)).status, 403, 'desvinculada');
+    assert.equal((await chamar('POST', `/pdvs-instalados/${c1.corpo.id}/desvincular`, tokA)).status, 409, 'já desvinculado');
+    assert.equal((await chamar('POST', `/pdvs-instalados/${c1.corpo.id}/vincular`, tokA, { maquinaId: 'maq-2' })).status, 409, 'inativo não se instala');
+    await chamar('PUT', `/pdvs-instalados/${c1.corpo.id}`, tokA, { nome: 'Caixa da frente', serie: 10, ultimoNumero: 5, ativo: true });
+    const v2 = await chamar('POST', `/pdvs-instalados/${c1.corpo.id}/vincular`, tokA, { maquinaId: 'maq-2', maquinaNome: 'NOVO-PC' });
+    assert.deepEqual([v2.status, v2.corpo.pdv.proximoNumero, v2.corpo.pdv.maquina.nome], [200, 6, 'NOVO-PC'], 'outra máquina continua a numeração');
+    const lista = (await chamar('GET', '/pdvs-instalados', tokA)).corpo.pdvs as Pdv[];
+    assert.deepEqual(lista.map((p) => [p.nome, p.serie, p.vinculado]), [['Caixa da frente', 10, true]]);
+  });
+
   await passo('ERP: configurações da frente de caixa (valor unitário, vendedor e cliente padrão obrigatório, por empresa)', async () => {
     type C = { permitirAlterarValor: boolean; exigirCpf: boolean; exigirCpfAcima: number; vendedorPadrao: { id: string; nome: string } | null; clientePadrao: { id: string; nome: string; documento: string } | null };
     const ler = async (tok = tokA) => (await chamar('GET', '/configuracao-pdv', tok)).corpo as C;

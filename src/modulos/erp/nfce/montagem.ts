@@ -1,4 +1,4 @@
-import { UFS, type Ambiente, type EntradaNfce, type IcmsNfce, type ItemNfce, type MeioPagamento, type PagamentoNfce, type Pem, type PisCofinsNfce, type Uf } from '@rinocode/fiscal';
+import { UFS, type Ambiente, type EntradaNfce, type IbsCbsItem, type IcmsNfce, type ItemNfce, type MeioPagamento, type PagamentoNfce, type Pem, type PisCofinsNfce, type Uf } from '@rinocode/fiscal';
 import { z } from 'zod';
 import { pemDoCertificadoA1 } from '../../../core/certificado.js';
 import { decifrar } from '../../../core/cifra.js';
@@ -13,7 +13,8 @@ import type { Trx } from '../../../db/contexto.js';
  *    produto (CFOP, CSOSN/CST, PIS/COFINS); sem grupo, Simples/MEI vão com CSOSN 102, CFOP 5102 e PIS/COFINS 49
  *    (regime normal exige o grupo); valor aproximado dos tributos pelo IBPT da UF;
  *  - desconto e acréscimo da nota rateados pelos itens (o resto do arredondamento no maior item);
- *  - pagamentos pela forma (meio da NF-e da forma; sem meio, 99 com o nome).
+ *  - pagamentos pela forma (meio da NF-e da forma; sem meio, 99 com o nome);
+ *  - IBS/CBS (regime normal): CST e reduções da cClassTrib do produto (tabela nacional); sem ela, CST 000 / 000001.
  * Tudo que impede a emissão vem junto numa mensagem só (o usuário corrige de uma vez).
  */
 
@@ -184,7 +185,7 @@ export async function itensFiscais(trx: Trx, d: DadosNfce, ctx: ContextoNfce) {
   const ids = [...new Set(d.itens.map((i) => i.produtoId))];
   const gradeIds = [...new Set(d.itens.map((i) => i.gradeId).filter((g): g is string => !!g))];
   const produtos = ids.length
-    ? await trx.selectFrom('estoqueProdutos').select(['id', 'codigo', 'nome', 'ean', 'unidade', 'ncm', 'cest', 'grupoTributarioId']).where('id', 'in', ids).execute()
+    ? await trx.selectFrom('estoqueProdutos').select(['id', 'codigo', 'nome', 'ean', 'unidade', 'ncm', 'cest', 'cclasstrib', 'grupoTributarioId']).where('id', 'in', ids).execute()
     : [];
   const grades = gradeIds.length ? await trx.selectFrom('estoqueProdutoGrade').select(['id', 'codigo', 'ean']).where('id', 'in', gradeIds).execute() : [];
   const grupoIds = [...new Set(produtos.map((p) => p.grupoTributarioId).filter((g): g is string => !!g))];
@@ -206,6 +207,11 @@ export async function itensFiscais(trx: Trx, d: DadosNfce, ctx: ContextoNfce) {
         .execute()
         .catch(() => [])
     : [];
+  const classes = [...new Set(produtos.map((p) => p.cclasstrib.replace(/\D/g, '')).filter((c) => c.length === 6))];
+  const cclasstrib = classes.length
+    ? await trx.selectFrom('cclasstrib').select(['codigo', 'cst', 'pRedIbs', 'pRedCbs', 'indNfce']).where('codigo', 'in', classes).execute()
+    : [];
+  const classePorCodigo = new Map(cclasstrib.map((c) => [c.codigo, c]));
   const porId = new Map(produtos.map((p) => [p.id, p]));
   const gradePorId = new Map(grades.map((g) => [g.id, g]));
   const grupoPorId = new Map(grupos.map((g) => [g.id, g]));
@@ -250,6 +256,19 @@ export async function itensFiscais(trx: Trx, d: DadosNfce, ctx: ContextoNfce) {
     else erros.push(`"${p.nome}" está sem grupo tributário (no regime normal ele define o ICMS da nota)`);
     if (!/^5\d{3}$/.test(cfop)) erros.push(`o CFOP ${cfop} de "${p.nome}" não serve para NFC-e (só operação dentro do estado, 5xxx)`);
     if (!icms || !pis || !cofins) return;
+    // IBS/CBS: a classificação do produto, só no regime normal (Simples e MEI não levam o grupo em 2026)
+    let ibsCbs: IbsCbsItem | undefined;
+    const classe = p.cclasstrib.replace(/\D/g, '');
+    if (classe && ctx.emitente.crt === 3) {
+      const c = classePorCodigo.get(classe);
+      if (!c) erros.push(`a cClassTrib ${classe} de "${p.nome}" não existe na tabela nacional`);
+      else if (!c.indNfce) erros.push(`a cClassTrib ${classe} de "${p.nome}" não é aceita em NFC-e`);
+      else ibsCbs = { cst: c.cst, cClassTrib: classe, reducaoIbs: Number(c.pRedIbs), reducaoCbs: Number(c.pRedCbs) };
+      if (ibsCbs && !['000', '200', '400', '410'].includes(ibsCbs.cst)) {
+        erros.push(`a cClassTrib ${classe} de "${p.nome}" usa o CST de IBS/CBS ${ibsCbs.cst}, ainda não aceito na NFC-e`);
+        ibsCbs = undefined;
+      }
+    }
     const grade = i.gradeId ? gradePorId.get(i.gradeId) : undefined;
     const base = centavos(vProds[n] - descontos[n] + acrescimos[n]);
     const aliquotaIbpt = ibptPorNcm.get(ncm);
@@ -270,6 +289,7 @@ export async function itensFiscais(trx: Trx, d: DadosNfce, ctx: ContextoNfce) {
       pis,
       cofins,
       ...(aliquotaIbpt ? { totalTributos: centavos((base * aliquotaIbpt) / 100) } : {}),
+      ...(ibsCbs && { ibsCbs }),
     });
   });
   return { itens, erros };

@@ -5089,6 +5089,21 @@ try {
       assert.equal((await chamar('GET', `/caixa/vendas-pdv/${venda.id}`, tokA)).corpo.nfce, 'cancelada');
       assert.notEqual((await chamar('POST', `/nfce/da-venda/${venda.id}`, tokA)).corpo.id, daVenda.corpo.id, 'cancelada: a venda pode ter outra');
 
+      // Regime normal: o grupo do produto define o ICMS e a nota leva o IBS/CBS (2026: IBS 0,1% UF, CBS 0,9%)
+      await comPlataforma(undefined, (trx) => trx.updateTable('tenants').set({ regime: 'normal' }).where('documento', '=', '11222333000181').execute());
+      const grupo = await chamar('POST', '/grupos-tributarios', tokA, { nome: 'Revenda tributada NFC-e', cfopInterno: '5102', cfopExterno: '6102', cstIcms: '00', aliquotaIcms: 18, cstPis: '01', aliquotaPis: 1.65, cstCofins: '01', aliquotaCofins: 7.6 });
+      assert.equal(grupo.status, 201, JSON.stringify(grupo.corpo));
+      const semGrupo = await emitir((await nova()).id);
+      assert.match(String((semGrupo.corpo as { erro?: string }).erro), /sem grupo tributário/, 'regime normal exige o grupo');
+      await comPlataforma(undefined, (trx) => trx.updateTable('estoqueProdutos').set({ grupoTributarioId: grupo.corpo.id }).where('id', '=', prod.corpo.id).execute());
+      const normal = await emitir((await nova(10)).id);
+      assert.equal(normal.corpo.situacao, 'autorizada', JSON.stringify(normal.corpo));
+      const enviada = recebidas.at(-1)!;
+      assert.ok(enviada.includes('<CRT>3</CRT>') && enviada.includes('<ICMS00><orig>0</orig><CST>00</CST><modBC>3</modBC><vBC>35.00</vBC><pICMS>18.0000</pICMS><vICMS>6.30</vICMS></ICMS00>'));
+      assert.ok(enviada.includes('<IBSCBS><CST>000</CST><cClassTrib>000001</cClassTrib><gIBSCBS><vBC>25.46</vBC>'), 'IBSCBS: base sem ICMS, PIS e COFINS');
+      assert.ok(enviada.includes('<IBSCBSTot><vBCIBSCBS>25.46</vBCIBSCBS>'));
+      await comPlataforma(undefined, (trx) => trx.updateTable('tenants').set({ regime: 'simples' }).where('documento', '=', '11222333000181').execute());
+
       // Nada disso mexeu no estoque nem no financeiro
       assert.equal(await estoque(prod.corpo.id), estoqueAntes, 'estoque intacto');
       assert.equal(await lancamentosA(), lancAntes, 'nenhum lançamento financeiro');
@@ -5096,8 +5111,8 @@ try {
       // Lista paginada com abas; outra empresa não vê
       const lista = (await chamar('GET', '/nfce?limite=50', tokA)).corpo as { ambiente: string; contagens: Record<string, number>; itens: Nfce[] };
       assert.equal(lista.ambiente, 'homologacao');
-      assert.deepEqual(lista.contagens, { todos: 9, rascunho: 1, autorizada: 6, contingencia: 0, rejeitada: 0, cancelada: 2 }, JSON.stringify(lista.contagens));
-      assert.equal((await chamar('GET', '/nfce?aba=autorizada', tokA)).corpo.total, 6);
+      assert.deepEqual(lista.contagens, { todos: 11, rascunho: 2, autorizada: 7, contingencia: 0, rejeitada: 0, cancelada: 2 }, JSON.stringify(lista.contagens));
+      assert.equal((await chamar('GET', '/nfce?aba=autorizada', tokA)).corpo.total, 7);
       assert.equal((await chamar('GET', '/nfce', tokB)).corpo.total, 0);
       assert.equal((await chamar('GET', `/nfce/${daVenda.corpo.id}`, tokB)).status, 404);
     } finally {

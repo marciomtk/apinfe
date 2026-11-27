@@ -191,6 +191,26 @@ await passo('regime normal: ICMS 00 com FCP, 20 com redução, 60; PIS/COFINS po
   assert.deepEqual([n.totais.vBC, n.totais.vICMS, n.totais.vFCP, n.totais.vNF, n.totais.vTroco], [87.67, 15.78, 0.42, 132, 0]);
   assert.ok(!n.xml.includes(TEXTO_HOMOLOGACAO), 'produção: descrição real');
   assert.equal(n.qrCode, `http://nfe.sefaz.ba.gov.br/servicos/nfce/qrcode.aspx?p=${n.chave}|3|1`);
+  // IBS/CBS: regime normal leva o grupo (base sem ICMS, PIS e COFINS; 2026: IBS 0,1% UF, 0% município, CBS 0,9%)
+  assert.ok(n.xml.includes('<COFINSAliq><CST>01</CST><vBC>21.00</vBC><pCOFINS>7.6000</pCOFINS><vCOFINS>1.60</vCOFINS></COFINSAliq></COFINS><IBSCBS><CST>000</CST><cClassTrib>000001</cClassTrib><gIBSCBS><vBC>14.85</vBC><gIBSUF><pIBSUF>0.1000</pIBSUF><vIBSUF>0.01</vIBSUF></gIBSUF><gIBSMun><pIBSMun>0.0000</pIBSMun><vIBSMun>0.00</vIBSMun></gIBSMun><vIBS>0.01</vIBS><gCBS><pCBS>0.9000</pCBS><vCBS>0.13</vCBS></gCBS></gIBSCBS></IBSCBS></imposto>'), 'IBSCBS do item');
+  assert.deepEqual([n.totais.vBCIBSCBS, n.totais.vIBSUF, n.totais.vCBS], [110.85, 0.11, 1.00]);
+  assert.ok(n.xml.includes('<IBSCBSTot><vBCIBSCBS>110.85</vBCIBSCBS><gIBS><gIBSUF><vDif>0.00</vDif><vDevTrib>0.00</vDevTrib><vIBSUF>0.11</vIBSUF></gIBSUF>'), 'IBSCBSTot');
+  assert.ok(!base.itens.some(() => nfceAssinada(base, pem, criptoNode).xml.includes('<IBSCBS>')), 'Simples: sem o grupo por padrão');
+  const reducoes = nfceAssinada(
+    {
+      ...base,
+      ibsCbs: true,
+      itens: [
+        { ...base.itens[0], ibsCbs: { cst: '200', cClassTrib: '200003', reducaoIbs: 60, reducaoCbs: 60 } },
+        { ...base.itens[1], ibsCbs: { cst: '410', cClassTrib: '410001' } },
+      ],
+    },
+    pem,
+    criptoNode,
+  );
+  assert.ok(reducoes.xml.includes('<gIBSUF><pIBSUF>0.1000</pIBSUF><gRed><pRedAliq>60.0000</pRedAliq><pAliqEfet>0.0400</pAliqEfet></gRed><vIBSUF>0.01</vIBSUF></gIBSUF>'), 'CST 200 com redução');
+  assert.ok(reducoes.xml.includes('<IBSCBS><CST>410</CST><cClassTrib>410001</cClassTrib></IBSCBS>'), 'CST 410 sem valores');
+  gravar('ibscbs-reducao', 'nfe_v4.00', reducoes.xml);
   const isento = nfceAssinada({ ...normal, emitente: { ...normal.emitente, ie: 'Isento' } }, pem, criptoNode);
   assert.ok(isento.xml.includes('<IE>ISENTO</IE><CRT>3</CRT>'), 'IE isento');
   gravar('ie-isento', 'nfe_v4.00', isento.xml);

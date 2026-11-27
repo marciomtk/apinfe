@@ -20,6 +20,9 @@ import { CODIGO_UF, urlChaveNfce, urlQrCodeNfce, type Uf } from './uf.js';
  *    parâmetros pelo mesmo certificado da nota. A versão 2 (com CSC) continua disponível para UF que ainda não
  *    aceite a 3 (rejeição 407). O QR Code fica no infNFeSupl, fora da assinatura: dá para trocar sem assinar de novo.
  * Os tributos chegam calculados por item (CSOSN/CST e alíquotas vêm do grupo tributário do produto na API).
+ * IBS/CBS (reforma tributária, NT 2025.002): grupo IBSCBS por item e IBSCBSTot no total, por padrão só no regime normal
+ * (CRT 3); base = item sem ICMS, PIS e COFINS (transição); alíquotas de 2026 (IBS 0,1% UF / 0% município, CBS 0,9%).
+ * Em 2026 o IBS/CBS não soma ao vNF (é destacado, não cobrado).
  */
 
 export const NS_NFE = 'http://www.portalfiscal.inf.br/nfe';
@@ -46,6 +49,26 @@ export type PisCofinsNfce =
   | { cst: '04' | '05' | '06' | '07' | '08' | '09' }
   /** 49 a 99: outras operações (alíquota opcional, 0 se não houver) */
   | { cst: '49' | '50' | '51' | '52' | '53' | '54' | '55' | '56' | '60' | '61' | '62' | '63' | '64' | '65' | '66' | '67' | '70' | '71' | '72' | '73' | '74' | '75' | '98' | '99'; aliquota?: number };
+
+/**
+ * IBS/CBS do item (reforma tributária, NT 2025.002): CST e cClassTrib da tabela nacional. CST 000 (integral) e 200
+ * (com redução: percentuais de redução da cClassTrib) calculam; 400/410 (isenção, imunidade, não incidência) só
+ * identificam. Sem isto, com o grupo ligado na nota: CST 000 e cClassTrib 000001.
+ */
+export interface IbsCbsItem {
+  cst: string;
+  cClassTrib: string;
+  reducaoIbs?: number;
+  reducaoCbs?: number;
+}
+
+/** Alíquotas do IBS (estadual e municipal) e da CBS; em 2026, as de teste (LC 214/2025): 0,1% / 0% / 0,9% */
+export interface AliquotasIbsCbs {
+  ibsUf: number;
+  ibsMun: number;
+  cbs: number;
+}
+export const ALIQUOTAS_IBS_CBS_2026: AliquotasIbsCbs = { ibsUf: 0.1, ibsMun: 0, cbs: 0.9 };
 
 export interface ItemNfce {
   codigo: string;
@@ -74,6 +97,7 @@ export interface ItemNfce {
   /** Valor aproximado dos tributos (Lei 12.741) */
   totalTributos?: number;
   informacoesAdicionais?: string;
+  ibsCbs?: IbsCbsItem;
 }
 
 /** Meio de pagamento (tPag) */
@@ -129,6 +153,11 @@ export interface EntradaNfce {
   pagamentos: PagamentoNfce[];
   informacoesComplementares?: string;
   responsavelTecnico?: { cnpj: string; contato: string; email: string; fone: string };
+  /**
+   * Grupo IBS/CBS. Padrão: só no regime normal (CRT 3), obrigatório pela NT 2025.002; Simples e MEI a partir de
+   * 2027. `true`/`false` força; as alíquotas padrão são as de 2026.
+   */
+  ibsCbs?: boolean | { aliquotas?: AliquotasIbsCbs };
 }
 
 export interface OpcoesQrCode {
@@ -142,6 +171,11 @@ export interface OpcoesQrCode {
 }
 
 export interface TotaisNfce {
+  /** Totais do IBS/CBS (zero quando o grupo não vai na nota) */
+  vBCIBSCBS: number;
+  vIBSUF: number;
+  vIBSMun: number;
+  vCBS: number;
   vProd: number;
   vDesc: number;
   vOutro: number;
@@ -235,6 +269,38 @@ function grupoPisCofins(tipo: 'PIS' | 'COFINS', t: PisCofinsNfce, base: number) 
   return { xml: `<${tipo}><${tipo}Outr><CST>${t.cst}</CST><vBC>${v2(a ? base : 0)}</vBC><p${tipo}>${vPerc(a)}</p${tipo}><v${tipo}>${v2(v)}</v${tipo}></${tipo}Outr></${tipo}>`, valor: v };
 }
 
+const CST_IBS_CBS_CALCULA = ['000', '200'];
+const CST_IBS_CBS_SEM_VALOR = ['400', '410'];
+
+/** Grupo IBSCBS do item: base sem ICMS, PIS e COFINS (regra da transição) */
+function grupoIbsCbs(t: IbsCbsItem, base: number, a: AliquotasIbsCbs) {
+  const cst = soDigitos(t.cst).padStart(3, '0');
+  const cClassTrib = soDigitos(t.cClassTrib).padStart(6, '0');
+  if (CST_IBS_CBS_SEM_VALOR.includes(cst)) return { xml: `<IBSCBS><CST>${cst}</CST><cClassTrib>${cClassTrib}</cClassTrib></IBSCBS>`, vBC: 0, vIBSUF: 0, vIBSMun: 0, vCBS: 0 };
+  if (!CST_IBS_CBS_CALCULA.includes(cst)) throw new Error(`CST de IBS/CBS ${cst} ainda não aceito na NFC-e`);
+  const reduz = cst === '200';
+  const parte = (p: number, reducao: number | undefined, tag: string) => {
+    const efetiva = reduz ? r2Perc(p * (1 - (reducao ?? 0) / 100)) : p;
+    const valor = r2((base * efetiva) / 100);
+    const gRed = reduz ? `<gRed><pRedAliq>${vPerc(reducao ?? 0)}</pRedAliq><pAliqEfet>${vPerc(efetiva)}</pAliqEfet></gRed>` : '';
+    return { valor, xml: `<p${tag}>${vPerc(p)}</p${tag}>${gRed}<v${tag}>${v2(valor)}</v${tag}>` };
+  };
+  const uf = parte(a.ibsUf, t.reducaoIbs, 'IBSUF');
+  const mun = parte(a.ibsMun, t.reducaoIbs, 'IBSMun');
+  const cbs = parte(a.cbs, t.reducaoCbs, 'CBS');
+  return {
+    xml:
+      `<IBSCBS><CST>${cst}</CST><cClassTrib>${cClassTrib}</cClassTrib><gIBSCBS><vBC>${v2(base)}</vBC>` +
+      `<gIBSUF>${uf.xml}</gIBSUF><gIBSMun>${mun.xml}</gIBSMun><vIBS>${v2(uf.valor + mun.valor)}</vIBS><gCBS>${cbs.xml}</gCBS></gIBSCBS></IBSCBS>`,
+    vBC: base,
+    vIBSUF: uf.valor,
+    vIBSMun: mun.valor,
+    vCBS: cbs.valor,
+  };
+}
+
+const r2Perc = (n: number) => Math.round((n + Number.EPSILON) * 10000) / 10000;
+
 /* ---------- Montagem ---------- */
 
 const MEIOS_CARTAO = new Set<MeioPagamento>(['03', '04', '17']);
@@ -263,7 +329,10 @@ export function montarNfce(e: EntradaNfce) {
   const chave = chaveAcesso({ uf, dhEmi: e.dhEmi, cnpj: e.emitente.cnpj, modelo: 65, serie: e.serie, numero: e.numero, tpEmis, codigoNumerico: cNF });
   const id = `NFe${chave}`;
 
-  const t: TotaisNfce = { vProd: 0, vDesc: 0, vOutro: 0, vBC: 0, vICMS: 0, vFCP: 0, vPIS: 0, vCOFINS: 0, vNF: 0, vTotTrib: 0, vTroco: 0 };
+  const t: TotaisNfce = { vBCIBSCBS: 0, vIBSUF: 0, vIBSMun: 0, vCBS: 0, vProd: 0, vDesc: 0, vOutro: 0, vBC: 0, vICMS: 0, vFCP: 0, vPIS: 0, vCOFINS: 0, vNF: 0, vTotTrib: 0, vTroco: 0 };
+  // IBS/CBS: regime normal por padrão (NT 2025.002); Simples e MEI só se pedirem
+  const comIbsCbs = e.ibsCbs === undefined ? e.emitente.crt === 3 : !!e.ibsCbs;
+  const aliquotasIbsCbs = (typeof e.ibsCbs === 'object' && e.ibsCbs.aliquotas) || ALIQUOTAS_IBS_CBS_2026;
   const det = e.itens
     .map((it, i) => {
       const vProd = r2(it.quantidade * it.valorUnitario);
@@ -274,6 +343,15 @@ export function montarNfce(e: EntradaNfce) {
       const icms = grupoIcms(it, base);
       const pis = grupoPisCofins('PIS', it.pis, r2(vProd - vDesc));
       const cofins = grupoPisCofins('COFINS', it.cofins, r2(vProd - vDesc));
+      const ibsCbs = comIbsCbs
+        ? grupoIbsCbs(it.ibsCbs ?? { cst: '000', cClassTrib: '000001' }, r2(base - icms.vICMS - icms.vFCP - pis.valor - cofins.valor), aliquotasIbsCbs)
+        : null;
+      if (ibsCbs) {
+        t.vBCIBSCBS += ibsCbs.vBC;
+        t.vIBSUF += ibsCbs.vIBSUF;
+        t.vIBSMun += ibsCbs.vIBSMun;
+        t.vCBS += ibsCbs.vCBS;
+      }
       t.vProd += vProd;
       t.vDesc += vDesc;
       t.vOutro += vOutro;
@@ -292,7 +370,7 @@ export function montarNfce(e: EntradaNfce) {
         `${el('cBenef', it.cBenef)}${el('CFOP', soDigitos(it.cfop))}${el('uCom', texto(it.unidade, 6))}<qCom>${vQtd(it.quantidade)}</qCom><vUnCom>${vUnit(it.valorUnitario)}</vUnCom>` +
         `<vProd>${v2(vProd)}</vProd><cEANTrib>${gtin}</cEANTrib>${el('uTrib', texto(it.unidade, 6))}<qTrib>${vQtd(it.quantidade)}</qTrib><vUnTrib>${vUnit(it.valorUnitario)}</vUnTrib>` +
         `${vDesc > 0 ? `<vDesc>${v2(vDesc)}</vDesc>` : ''}${vOutro > 0 ? `<vOutro>${v2(vOutro)}</vOutro>` : ''}<indTot>1</indTot></prod>`;
-      const imposto = `<imposto>${it.totalTributos ? `<vTotTrib>${v2(it.totalTributos)}</vTotTrib>` : ''}<ICMS>${icms.xml}</ICMS>${pis.xml}${cofins.xml}</imposto>`;
+      const imposto = `<imposto>${it.totalTributos ? `<vTotTrib>${v2(it.totalTributos)}</vTotTrib>` : ''}<ICMS>${icms.xml}</ICMS>${pis.xml}${cofins.xml}${ibsCbs?.xml ?? ''}</imposto>`;
       return `<det nItem="${i + 1}">${prod}${imposto}${el('infAdProd', texto(it.informacoesAdicionais, 500))}</det>`;
     })
     .join('');
@@ -324,7 +402,13 @@ export function montarNfce(e: EntradaNfce) {
     `<total><ICMSTot><vBC>${v2(t.vBC)}</vBC><vICMS>${v2(t.vICMS)}</vICMS><vICMSDeson>0.00</vICMSDeson><vFCP>${v2(t.vFCP)}</vFCP><vBCST>0.00</vBCST><vST>0.00</vST>` +
     `<vFCPST>0.00</vFCPST><vFCPSTRet>0.00</vFCPSTRet><vProd>${v2(t.vProd)}</vProd><vFrete>0.00</vFrete><vSeg>0.00</vSeg><vDesc>${v2(t.vDesc)}</vDesc><vII>0.00</vII>` +
     `<vIPI>0.00</vIPI><vIPIDevol>0.00</vIPIDevol><vPIS>${v2(t.vPIS)}</vPIS><vCOFINS>${v2(t.vCOFINS)}</vCOFINS><vOutro>${v2(t.vOutro)}</vOutro><vNF>${v2(t.vNF)}</vNF>` +
-    `${t.vTotTrib ? `<vTotTrib>${v2(t.vTotTrib)}</vTotTrib>` : ''}</ICMSTot></total>`;
+    `${t.vTotTrib ? `<vTotTrib>${v2(t.vTotTrib)}</vTotTrib>` : ''}</ICMSTot>` +
+    (comIbsCbs
+      ? `<IBSCBSTot><vBCIBSCBS>${v2(t.vBCIBSCBS)}</vBCIBSCBS><gIBS><gIBSUF><vDif>0.00</vDif><vDevTrib>0.00</vDevTrib><vIBSUF>${v2(t.vIBSUF)}</vIBSUF></gIBSUF>` +
+        `<gIBSMun><vDif>0.00</vDif><vDevTrib>0.00</vDevTrib><vIBSMun>${v2(t.vIBSMun)}</vIBSMun></gIBSMun><vIBS>${v2(t.vIBSUF + t.vIBSMun)}</vIBS><vCredPres>0.00</vCredPres><vCredPresCondSus>0.00</vCredPresCondSus></gIBS>` +
+        `<gCBS><vDif>0.00</vDif><vDevTrib>0.00</vDevTrib><vCBS>${v2(t.vCBS)}</vCBS><vCredPres>0.00</vCredPres><vCredPresCondSus>0.00</vCredPresCondSus></gCBS></IBSCBSTot>`
+      : '') +
+    `</total>`;
 
   const detPag = e.pagamentos
     .map((p) => {

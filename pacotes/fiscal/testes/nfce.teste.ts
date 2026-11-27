@@ -191,6 +191,9 @@ await passo('regime normal: ICMS 00 com FCP, 20 com redução, 60; PIS/COFINS po
   assert.deepEqual([n.totais.vBC, n.totais.vICMS, n.totais.vFCP, n.totais.vNF, n.totais.vTroco], [87.67, 15.78, 0.42, 132, 0]);
   assert.ok(!n.xml.includes(TEXTO_HOMOLOGACAO), 'produção: descrição real');
   assert.equal(n.qrCode, `http://nfe.sefaz.ba.gov.br/servicos/nfce/qrcode.aspx?p=${n.chave}|3|1`);
+  const isento = nfceAssinada({ ...normal, emitente: { ...normal.emitente, ie: 'Isento' } }, pem, criptoNode);
+  assert.ok(isento.xml.includes('<IE>ISENTO</IE><CRT>3</CRT>'), 'IE isento');
+  gravar('ie-isento', 'nfe_v4.00', isento.xml);
   gravar('normal', 'nfe_v4.00', n.xml);
   assert.throws(() => nfceAssinada({ ...normal, pagamentos: [{ meio: '01', valor: 10 }] }, pem, criptoNode), /não cobrem/);
 });

@@ -116,6 +116,7 @@ export interface EntradaNfce {
   contingencia?: { dhCont: string; justificativa: string };
   emitente: {
     cnpj: string;
+    /** Só dígitos ou "ISENTO" (o esquema aceita; a SEFAZ decide pelo cadastro) */
     ie: string;
     razaoSocial: string;
     nomeFantasia?: string;
@@ -313,7 +314,7 @@ export function montarNfce(e: EntradaNfce) {
     `</ide>`;
   const emit =
     `<emit>${el('CNPJ', soDigitos(em.cnpj))}${el('xNome', texto(em.razaoSocial, 60))}${el('xFant', texto(em.nomeFantasia, 60))}${endereco('enderEmit', em.endereco)}` +
-    `${el('IE', soDigitos(em.ie))}<CRT>${em.crt}</CRT></emit>`;
+    `${el('IE', /isento/i.test(em.ie) ? 'ISENTO' : soDigitos(em.ie))}<CRT>${em.crt}</CRT></emit>`;
 
   const d = e.destinatario;
   const docDest = d ? (soDigitos(d.cnpj ?? '') ? el('CNPJ', soDigitos(d.cnpj!)) : soDigitos(d.cpf ?? '') ? el('CPF', soDigitos(d.cpf!)) : d.idEstrangeiro ? el('idEstrangeiro', texto(d.idEstrangeiro, 20)) : '') : '';

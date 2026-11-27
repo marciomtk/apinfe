@@ -1,6 +1,6 @@
 {
-  "$comment": "npm run dev: reinicia a API ao salvar arquivos de src/ ou o .env (o tsx compila o TypeScript na hora)",
-  "watch": ["src", ".env"],
+  "$comment": "npm run dev: reinicia a API ao salvar arquivos de src/, pacotes/ ou o .env (o tsx compila o TypeScript na hora)",
+  "watch": ["src", "pacotes", ".env"],
   "ext": "ts,json",
   "ignore": ["src/testes/**", "tmp/**", "data/**"],
   "exec": "tsx src/server.ts",

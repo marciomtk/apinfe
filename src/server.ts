@@ -5,11 +5,14 @@ import { verificarIsolamento } from './db/contexto.js';
 import { aquecerPool } from './db/conexao.js';
 import { iniciarAgendador as agendarBeijaflor } from './modulos/plataforma/beijaflor/servico.js';
 import { iniciarAgendadorRelatorios } from './modulos/erp/relatorios/agendamentos.js';
+import { iniciarTransmissaoNfce } from './modulos/erp/nfce/emissao.js';
 
 await verificarIsolamento();
 await aquecerPool();
 await agendarBeijaflor();
 iniciarAgendadorRelatorios();
+// NFC-e em contingência e emissões interrompidas: transmite a cada minuto (NFCE_SEGUNDO_PLANO=off desliga)
+iniciarTransmissaoNfce();
 
 // O módulo fiscal depende do certificado do .env; sem ele a API sobe só com o núcleo
 let rotasFiscais;

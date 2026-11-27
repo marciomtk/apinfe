@@ -40,6 +40,16 @@ pacotes/
   fiscal/              @rinocode/fiscal — núcleo fiscal (workspace do npm)
 ```
 
+### NFC-e na API (`src/modulos/erp/nfce`, `/api/nfce`, migração 0100)
+
+Documento próprio, como a NFS-e: nasce da venda do PDV (`POST /nfce/da-venda/:vendaId`, cópia dos itens e
+pagamentos) ou avulsa; enquanto pendente, itens e pagamentos mudam **sem mexer no estoque nem no financeiro** (isso é
+só da venda; a venda guarda a situação em `vendas_pdv.nfce`, por gatilho). Emissão em 3 passos (numera a série online
+e assina → envia → grava); SEFAZ fora → contingência off-line com o mesmo número, transmitida em segundo plano a cada
+minuto (`iniciarTransmissaoNfce`, `NFCE_SEGUNDO_PLANO=off` desliga). Duplicidade (204/539) é conferida pela consulta
+e a autorização existente é adotada; UF que recusa o QR Code 3 (407) recebe o 2 com o CSC. `NFCE_URL_SIMULADA` aponta
+para a SEFAZ simulada dos testes.
+
 ### Núcleo fiscal (`pacotes/fiscal`, `@rinocode/fiscal`)
 
 Monta, assina e transmite os documentos fiscais **sem banco e sem servidor**, para rodar igual na API, no PDV
@@ -54,6 +64,7 @@ instalado (Electron) e, depois, no mobile. A API grava, numera e responde; o pac
   assinado com o A1) e 2 (com CSC), contingência off-line (tpEmis 9), e o cliente SOAP dos web services 4.00
   por UF (status, autorização síncrona, consulta, cancelamento, inutilização). A seguir: NF-e.
 - `src/nfe/uf.ts`: autorizador de cada UF, web services e URLs de QR Code/consulta (fontes no arquivo).
+- `src/nfe/danfeNfce.ts`: DANFE NFC-e (cupom de 80 mm, PDF) a partir do XML.
 - `src/node/icpBrasil.ts`: raízes da ICP-Brasil, que os servidores das SEFAZ usam e o Node não traz.
 - O pacote não importa nada de `src/`. Checagem de tipos própria: `npx tsc --noEmit -p pacotes/fiscal`.
 - Teste: `npm run teste:fiscal` (sem rede; SEFAZ simulada; valida os XML contra os esquemas oficiais em

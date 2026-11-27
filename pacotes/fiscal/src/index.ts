@@ -21,4 +21,5 @@ export { gerarDanfse, type MunicipioDanfse, type OpcoesDanfse } from './nfse/dan
 export * from './nfe/uf.js';
 export * from './nfe/nfce.js';
 export * from './nfe/sefaz.js';
+export { gerarDanfeNfce, type OpcoesDanfeNfce } from './nfe/danfeNfce.js';
 export { soDigitos as digitosNfe, texto as textoNfe } from './nfe/formato.js';

@@ -852,6 +852,45 @@ export interface ConfiguracaoNotasTabela extends ColunasTenant {
   nfse: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
 }
 
+type TextoNulo = ColumnType<string | null, string | null | undefined, string | null>;
+type DataNula = ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+
+/** NFC-e (0100): documento próprio (itens e pagamentos em `dados`), da venda do PDV ou avulsa */
+export interface NfceTabela extends ColunasTenant {
+  vendaId: TextoNulo;
+  pdvInstaladoId: TextoNulo;
+  /** 1 = produção, 2 = homologação */
+  ambiente: number;
+  situacao: Generated<'rascunho' | 'processando' | 'autorizada' | 'rejeitada' | 'contingencia' | 'cancelada' | 'denegada' | 'inutilizada'>;
+  serie: ColumnType<number | null, number | null | undefined, number | null>;
+  /** bigint chega como string */
+  numero: ColumnType<string | null, number | string | null | undefined, number | string | null>;
+  codigoNumerico: TextoNulo;
+  tpEmis: Generated<number>;
+  chaveAcesso: TextoNulo;
+  chaveOnline: TextoNulo;
+  xmlOnline: TextoNulo;
+  clienteId: TextoNulo;
+  clienteNome: Generated<string>;
+  documentoConsumidor: Generated<string>;
+  total: ColumnType<string, number | string | undefined, number | string>;
+  dados: ColumnType<unknown, string | undefined, string>;
+  xml: TextoNulo;
+  xmlAutorizado: TextoNulo;
+  xmlCancelamento: TextoNulo;
+  xmlInutilizacao: TextoNulo;
+  protocolo: TextoNulo;
+  qrCode: TextoNulo;
+  urlChave: TextoNulo;
+  dataEmissao: DataNula;
+  dataAutorizacao: DataNula;
+  contingenciaEm: DataNula;
+  justificativaContingencia: TextoNulo;
+  tentativas: Generated<number>;
+  proximaTentativaEm: DataNula;
+  mensagens: ColumnType<unknown[], string | undefined, string>;
+}
+
 /** NFS-e (padrão nacional): rascunho → emitida na Sefin Nacional (autorizada ou rejeitada) → cancelada */
 export interface NfseTabela extends ColunasTenant {
   /** 1 = produção, 2 = homologação (produção restrita) */
@@ -1178,6 +1217,7 @@ export interface Banco {
   estoqueMovimentacoes: EstoqueMovimentacoesTabela;
   estoqueExtrato: EstoqueExtratoTabela;
   nfse: NfseTabela;
+  nfce: NfceTabela;
   etiquetaModelos: EtiquetaModelosTabela;
   lancamentos: LancamentosTabela;
   lancamentoRateios: LancamentoRateiosTabela;

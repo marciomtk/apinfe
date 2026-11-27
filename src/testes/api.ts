@@ -2405,7 +2405,7 @@ try {
     assert.equal((await chamar('PUT', '/configuracao-notas/nfce', tokA, { idCsc: '1', csc: '' })).status, 400, 'CSC obrigatório na primeira vez');
     const nfce = await chamar('PUT', '/configuracao-notas/nfce', tokA, { jaEmite: false, idCsc: '000001', csc: 'TOKEN-SECRETO' });
     assert.equal(nfce.status, 200, JSON.stringify(nfce.corpo));
-    assert.deepEqual(nfce.corpo.nfce, { jaEmite: false, idCsc: '000001', serie: '1', ultimoNumero: '0', cscConfigurado: true });
+    assert.deepEqual(nfce.corpo.nfce, { ambiente: 'homologacao', jaEmite: false, idCsc: '000001', serie: '1', ultimoNumero: '0', ultimoNumeroHomologacao: '0', cscConfigurado: true });
     assert.ok(!JSON.stringify(await ler()).includes('TOKEN-SECRETO'), 'o CSC nunca volta');
     // Em branco mantém o CSC já informado
     assert.equal((await chamar('PUT', '/configuracao-notas/nfce', tokA, { jaEmite: true, idCsc: '000002', csc: '', serie: '2', ultimoNumero: '150' })).corpo.nfce.cscConfigurado, true);
@@ -4877,6 +4877,232 @@ try {
       sefin.close();
       delete process.env.NFSE_URL_SEFIN_HOMOLOGACAO;
       delete process.env.NFSE_URL_SEFIN_PRODUCAO;
+    }
+  });
+
+  await passo('ERP: NFC-e (documento próprio da venda sem mexer no estoque/financeiro, emissão na SEFAZ simulada, rejeição, contingência e transmissão, duplicidade, QR Code 2, cancelamento, inutilização)', async () => {
+    const http = await import('node:http');
+    const crypto = await import('node:crypto');
+    const { comPlataforma } = await import('../db/contexto.js');
+    const { religarDisjuntores } = await import('../modulos/erp/nfce/sefaz.js');
+    const NS = 'http://www.portalfiscal.inf.br/nfe';
+    const tag = (xml: string, t: string) => xml.match(new RegExp(`<${t}>([^<]*)</${t}>`))?.[1] ?? '';
+    type Nfce = { id: string; situacao: string; serie: number | null; numero: number | null; chaveAcesso: string | null; contingencia: boolean; qrCode: string | null; protocolo: string | null; total: number; mensagens: { codigo: string; descricao: string }[]; vendaId: string | null; dados: { itens: unknown[] } };
+
+    // SEFAZ simulada: confere a assinatura, guarda as autorizadas por série/número e responde conforme o modo
+    let modo: 'ok' | 'rejeitar' | 'cair' | 'autorizar-e-cair' | '407' | 'paralisada' = 'ok';
+    const autorizadas = new Map<string, { chave: string; nProt: string }>();
+    const recebidas: string[] = [];
+    let nProt = 0;
+    const conferirAssinatura = (xml: string, elemento: string) => {
+      const el = xml.match(new RegExp(`<${elemento} Id="[^"]+"[^>]*>[\\s\\S]*?</${elemento}>`))![0];
+      const canonico = el.replace(`<${elemento} `, `<${elemento} xmlns="${NS}" `);
+      assert.equal(tag(xml, 'DigestValue'), crypto.createHash('sha1').update(canonico, 'utf8').digest('base64'), `digest do ${elemento}`);
+      const signedInfo = xml.match(/<SignedInfo[\s\S]*?<\/SignedInfo>/)![0];
+      const certPem = `-----BEGIN CERTIFICATE-----\n${tag(xml, 'X509Certificate')}\n-----END CERTIFICATE-----`;
+      assert.ok(crypto.verify('RSA-SHA1', Buffer.from(signedInfo), certPem, Buffer.from(tag(xml, 'SignatureValue'), 'base64')), `assinatura do ${elemento}`);
+      return certPem;
+    };
+    const prot = (chave: string, cStat: string, xMotivo: string, n = '') =>
+      `<protNFe versao="4.00"><infProt><tpAmb>2</tpAmb><verAplic>SIM</verAplic><chNFe>${chave}</chNFe><dhRecbto>2026-11-27T10:00:00-03:00</dhRecbto>${n ? `<nProt>${n}</nProt>` : ''}<cStat>${cStat}</cStat><xMotivo>${xMotivo}</xMotivo></infProt></protNFe>`;
+    const sefaz = http
+      .createServer((req, res) => {
+        let corpo = '';
+        req.on('data', (p) => (corpo += p));
+        req.on('end', () => {
+          const dados = corpo.match(/<nfeDadosMsg[^>]*>([\s\S]*)<\/nfeDadosMsg>/)?.[1] ?? '';
+          const responder = (xml: string) => {
+            res.writeHead(200, { 'content-type': 'application/soap+xml; charset=utf-8' });
+            res.end(`<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"><soap:Body><nfeResultMsg>${xml}</nfeResultMsg></soap:Body></soap:Envelope>`);
+          };
+          const url = req.url ?? '';
+          if (url === '/autorizacao') {
+            recebidas.push(dados);
+            if (modo === 'cair') return req.socket.destroy();
+            if (modo === 'paralisada') return responder(`<retEnviNFe xmlns="${NS}" versao="4.00"><cStat>108</cStat><xMotivo>Servico Paralisado Momentaneamente</xMotivo></retEnviNFe>`);
+            const cert = conferirAssinatura(dados, 'infNFe');
+            const chave = dados.match(/Id="NFe(\d{44})"/)![1];
+            const qr = tag(dados, 'qrCode');
+            const lote = (p: string) => responder(`<retEnviNFe xmlns="${NS}" versao="4.00"><cStat>104</cStat><xMotivo>Lote processado</xMotivo>${p}</retEnviNFe>`);
+            // Contingência: confere a assinatura do QR Code 3 (os 7 primeiros parâmetros)
+            if (tag(dados, 'tpEmis') === '9' && qr.includes('|3|')) {
+              const p = qr.split('?p=')[1].split('|');
+              assert.ok(crypto.verify('RSA-SHA1', Buffer.from(p.slice(0, 7).join('|')), cert, Buffer.from(p[7], 'base64')), 'assinatura do QR Code 3');
+            }
+            if (modo === '407' && qr.includes('|3|')) return lote(prot(chave, '407', 'Rejeicao: NFC-e com qrCode na versao 3'));
+            if (modo === 'rejeitar') return lote(prot(chave, '778', 'Rejeicao: Informado NCM inexistente [nItem:1]'));
+            const numero = `${tag(dados, 'serie')}-${tag(dados, 'nNF')}`;
+            const ja = autorizadas.get(numero);
+            if (ja) return lote(prot(chave, ja.chave === chave ? '204' : '539', `Rejeicao: Duplicidade de NF-e${ja.chave === chave ? '' : ' com diferenca na Chave de Acesso'} [chNFe:${ja.chave}][nProt:${ja.nProt}]`));
+            const n = String(329260000000000 + ++nProt);
+            autorizadas.set(numero, { chave, nProt: n });
+            if (modo === 'autorizar-e-cair') return req.socket.destroy();
+            return lote(prot(chave, '100', 'Autorizado o uso da NF-e', n));
+          }
+          if (url === '/consultaProtocolo') {
+            const chave = tag(dados, 'chNFe');
+            const a = [...autorizadas.values()].find((x) => x.chave === chave);
+            return responder(
+              `<retConsSitNFe xmlns="${NS}" versao="4.00">${a ? `<cStat>100</cStat><xMotivo>Autorizado o uso da NF-e</xMotivo>${prot(chave, '100', 'Autorizado o uso da NF-e', a.nProt)}` : '<cStat>217</cStat><xMotivo>Rejeicao: NF-e nao consta na base de dados da SEFAZ</xMotivo>'}</retConsSitNFe>`,
+            );
+          }
+          if (url === '/recepcaoEvento') {
+            conferirAssinatura(dados, 'infEvento');
+            return responder(
+              `<retEnvEvento xmlns="${NS}" versao="1.00"><cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento versao="1.00"><infEvento><cStat>135</cStat><xMotivo>Evento registrado e vinculado a NF-e</xMotivo><chNFe>${tag(dados, 'chNFe')}</chNFe><nProt>329260000099999</nProt></infEvento></retEvento></retEnvEvento>`,
+            );
+          }
+          if (url === '/inutilizacao') {
+            conferirAssinatura(dados, 'infInut');
+            return responder(`<retInutNFe xmlns="${NS}" versao="4.00"><infInut><cStat>102</cStat><xMotivo>Inutilizacao de numero homologado</xMotivo><nProt>329260000088888</nProt></infInut></retInutNFe>`);
+          }
+          res.writeHead(404).end();
+        });
+      })
+      .listen(0);
+    await new Promise((r) => sefaz.once('listening', r));
+    process.env.NFCE_URL_SIMULADA = `http://127.0.0.1:${(sefaz.address() as AddressInfo).port}`;
+    religarDisjuntores();
+    try {
+      // Empresa A (o certificado A1 é o do passo da NFS-e); sem IE a NFC-e não sai
+      const empresaA = { inscricaoEstadual: 'ISENTO', uf: 'BA', cidadeIbge: 2931350, cidade: 'TEIXEIRA DE FREITAS', logradouro: 'Rua 5', numero: '1', bairro: 'Centro', cep: '45991020', regime: 'simples' as const, optanteMei: false };
+      await comPlataforma(undefined, (trx) => trx.updateTable('tenants').set(empresaA).where('documento', '=', '11222333000181').execute());
+      const formas = (await chamar('GET', '/formas-pagamento', tokA)).corpo as { id: string; nome: string; meioNfe: string }[];
+      const dinheiro = formas.find((f) => f.meioNfe === '01')!;
+      const credito = formas.find((f) => f.meioNfe === '03')!;
+      const prod = await chamar('POST', '/produtos', tokA, { nome: 'AGUA MINERAL 500ML', valor: 3.5, unidade: 'Unidade (UN)', ncm: '22011000', ean: '7896000000019' });
+      assert.equal(prod.status, 201, JSON.stringify(prod.corpo));
+      const semNcm = await chamar('POST', '/produtos', tokA, { nome: 'PRODUTO SEM NCM', valor: 10, unidade: 'Unidade (UN)' });
+      const estoque = async (id: string) => Number((await chamar('GET', `/produtos/${id}`, tokA)).corpo.estoque);
+      const lancamentosA = () =>
+        comPlataforma(undefined, async (trx) =>
+          Number((await trx.selectFrom('lancamentos').innerJoin('tenants', 'tenants.id', 'lancamentos.tenantId').select((eb) => eb.fn.countAll<string>().as('n')).where('tenants.documento', '=', '11222333000181').executeTakeFirstOrThrow()).n),
+        );
+      const estoqueAntes = await estoque(prod.corpo.id);
+      const lancAntes = await lancamentosA();
+      const item = (q = 2) => ({ produtoId: prod.corpo.id, nome: 'AGUA MINERAL 500ML', quantidade: q, valor: 3.5 });
+      const emitir = async (id: string) => (await chamar('POST', `/nfce/${id}/emitir`, tokA)) as { status: number; corpo: Nfce & { erro?: string } };
+
+      // NFC-e da venda: cópia dos itens e pagamentos; editar a nota não muda a venda, o estoque nem o financeiro
+      const venda = ((await chamar('GET', '/caixa/vendas-pdv?limite=1', tokA)).corpo.itens as { id: string; itens: unknown[]; total: number; nfce: string }[])[0];
+      const daVenda = await chamar('POST', `/nfce/da-venda/${venda.id}`, tokA);
+      assert.equal(daVenda.status, 200, JSON.stringify(daVenda.corpo));
+      assert.deepEqual([daVenda.corpo.situacao, daVenda.corpo.vendaId, daVenda.corpo.dados.itens.length, daVenda.corpo.total], ['rascunho', venda.id, venda.itens.length, venda.total]);
+      assert.equal((await chamar('POST', `/nfce/da-venda/${venda.id}`, tokA)).corpo.id, daVenda.corpo.id, 'a venda tem uma NFC-e só');
+      const editada = await chamar('POST', '/nfce', tokA, { id: daVenda.corpo.id, documentoConsumidor: '123.456.789-09', clienteNome: 'Fulano', dados: { itens: [item(3)], pagamentos: [{ formaPagamentoId: dinheiro.id, nome: 'Dinheiro', valor: 20 }] } });
+      assert.deepEqual([editada.status, editada.corpo.total, editada.corpo.documentoConsumidor], [200, 10.5, '12345678909']);
+      assert.equal((await chamar('POST', '/nfce', tokA, { documentoConsumidor: '111.111.111-11', dados: {} })).status, 400, 'CPF inválido');
+
+      // Validações: sem IE e com produto sem NCM, numa mensagem só
+      const ruim = await chamar('POST', '/nfce', tokA, { dados: { itens: [item(), { produtoId: semNcm.corpo.id, nome: 'PRODUTO SEM NCM', quantidade: 1, valor: 10 }], pagamentos: [{ formaPagamentoId: dinheiro.id, nome: 'Dinheiro', valor: 5 }] } });
+      const semIe = await emitir(ruim.corpo.id);
+      assert.deepEqual([semIe.status, /inscrição estadual/.test(semIe.corpo.erro ?? '')], [400, true], String(semIe.corpo.erro));
+      await comPlataforma(undefined, (trx) => trx.updateTable('tenants').set({ inscricaoEstadual: '123456789' }).where('documento', '=', '11222333000181').execute());
+      const faltas = await emitir(ruim.corpo.id);
+      assert.equal(faltas.status, 400);
+      assert.match(faltas.corpo.erro!, /PRODUTO SEM NCM" está sem NCM.*não cobrem o total/);
+      assert.equal((await chamar('DELETE', `/nfce/${ruim.corpo.id}`, tokA)).status, 204, 'sem número: exclui');
+
+      // Autorizada (QR Code 3, série online 2 da configuração, homologação começa no 1); a venda fica "emitida"
+      const ok = await emitir(daVenda.corpo.id);
+      assert.equal(ok.status, 200, JSON.stringify(ok.corpo));
+      assert.deepEqual([ok.corpo.situacao, ok.corpo.serie, ok.corpo.numero, ok.corpo.contingencia], ['autorizada', 2, 1, false]);
+      assert.ok(ok.corpo.qrCode?.endsWith(`?p=${ok.corpo.chaveAcesso}|3|2`), ok.corpo.qrCode ?? '');
+      assert.ok(recebidas.at(-1)!.includes('<dest><CPF>12345678909</CPF><xNome>Fulano</xNome>'), 'CPF na nota');
+      assert.ok(recebidas.at(-1)!.includes('<tPag>01</tPag><vPag>20.00</vPag></detPag><vTroco>9.50</vTroco>'), 'troco');
+      assert.equal((await chamar('GET', `/caixa/vendas-pdv/${venda.id}`, tokA)).corpo.nfce, 'emitida');
+      assert.equal((await chamar('GET', `/caixa/vendas-pdv/${venda.id}`, tokA)).corpo.itens.length, venda.itens.length, 'a venda continua com os itens dela');
+      assert.equal((await emitir(daVenda.corpo.id)).status, 409, 'já emitida');
+      assert.equal((await chamar('POST', '/nfce', tokA, { id: daVenda.corpo.id, dados: { itens: [] } })).status, 409, 'emitida não muda');
+      const pdf = await fetch(`${base}/nfce/${daVenda.corpo.id}/danfe`, { headers: { authorization: `Bearer ${tokA}` } });
+      assert.deepEqual([pdf.status, (await pdf.text()).startsWith('%PDF')], [200, true], 'DANFE NFC-e');
+      const xml = await fetch(`${base}/nfce/${daVenda.corpo.id}/xml`, { headers: { authorization: `Bearer ${tokA}` } });
+      assert.ok((await xml.text()).startsWith(`<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="${NS}" versao="4.00"><NFe`));
+
+      // Rejeitada: corrige e emite de novo com o mesmo número; sem corrigir, inutiliza
+      const nova = async (q = 1) => (await chamar('POST', '/nfce', tokA, { dados: { itens: [item(q)], pagamentos: [{ formaPagamentoId: credito.id, nome: 'Crédito', valor: 3.5 * q }] } })).corpo as Nfce;
+      modo = 'rejeitar';
+      const rej = await emitir((await nova()).id);
+      assert.deepEqual([rej.corpo.situacao, rej.corpo.numero, rej.corpo.mensagens[0].codigo], ['rejeitada', 2, '778']);
+      assert.ok(recebidas.at(-1)!.includes('<tPag>03</tPag><vPag>3.50</vPag><card><tpIntegra>2</tpIntegra></card>'), 'cartão com o grupo card');
+      assert.equal((await chamar('DELETE', `/nfce/${rej.corpo.id}`, tokA)).status, 409, 'numerada não exclui');
+      modo = 'ok';
+      const corrigida = await emitir(rej.corpo.id);
+      assert.deepEqual([corrigida.corpo.situacao, corrigida.corpo.numero, corrigida.corpo.chaveAcesso], ['autorizada', 2, rej.corpo.chaveAcesso], 'mesmo número e mesma chave');
+      modo = 'rejeitar';
+      const inut = await emitir((await nova()).id);
+      assert.equal(inut.corpo.numero, 3);
+      const inutilizada = await chamar('POST', `/nfce/${inut.corpo.id}/inutilizar`, tokA, { justificativa: 'Venda desistida pelo cliente' });
+      assert.equal(inutilizada.corpo.situacao, 'inutilizada', JSON.stringify(inutilizada.corpo));
+
+      // SEFAZ fora: contingência off-line (mesmo número, tpEmis 9, QR Code assinado); a próxima vai direto (disjuntor)
+      modo = 'cair';
+      const off = await emitir((await nova(2)).id);
+      assert.deepEqual([off.status, off.corpo.situacao, off.corpo.numero, off.corpo.contingencia], [200, 'contingencia', 4, true], JSON.stringify(off.corpo));
+      assert.equal(off.corpo.chaveAcesso![34], '9');
+      assert.match(off.corpo.qrCode!, /\|3\|2\|\d{2}\|7\.00\|\|\|[A-Za-z0-9+/=]+$/);
+      const enviadasAntes = recebidas.length;
+      const direto = await emitir((await nova()).id);
+      assert.deepEqual([direto.corpo.situacao, direto.corpo.numero, recebidas.length], ['contingencia', 5, enviadasAntes], 'disjuntor: nem tentou a SEFAZ');
+      assert.equal((await chamar('POST', `/nfce/${off.corpo.id}/cancelar`, tokA, { justificativa: 'Cancelamento antes de transmitir' })).status, 409, 'contingência não cancela antes de autorizar');
+      const pdfOff = await fetch(`${base}/nfce/${off.corpo.id}/danfe`, { headers: { authorization: `Bearer ${tokA}` } });
+      assert.equal(pdfOff.status, 200, 'DANFE da contingência');
+      // A SEFAZ voltou: a transmissão autoriza as duas
+      modo = 'ok';
+      const tr = await chamar('POST', '/nfce/transmitir-pendentes', tokA);
+      assert.equal(tr.corpo.tratadas, 2, JSON.stringify(tr.corpo));
+      for (const n of [off, direto]) {
+        const a = (await chamar('GET', `/nfce/${n.corpo.id}`, tokA)).corpo as Nfce;
+        assert.deepEqual([a.situacao, a.contingencia, a.chaveAcesso], ['autorizada', true, n.corpo.chaveAcesso]);
+      }
+
+      // Resposta perdida com a nota autorizada online: a contingência volta 539 e a nota adota a autorização online
+      religarDisjuntores();
+      modo = 'autorizar-e-cair';
+      const perdida = await emitir((await nova()).id);
+      assert.equal(perdida.corpo.situacao, 'contingencia');
+      const online = [...autorizadas.values()].at(-1)!;
+      modo = 'ok';
+      await chamar('POST', '/nfce/transmitir-pendentes', tokA);
+      const adotada = (await chamar('GET', `/nfce/${perdida.corpo.id}`, tokA)).corpo as Nfce;
+      assert.deepEqual([adotada.situacao, adotada.chaveAcesso, adotada.contingencia, adotada.protocolo], ['autorizada', online.chave, false, online.nProt]);
+
+      // UF que recusa o QR Code 3 (407): reenvia com o 2 (CSC da configuração), sem assinar de novo
+      religarDisjuntores();
+      modo = '407';
+      const v2 = await emitir((await nova()).id);
+      assert.equal(v2.corpo.situacao, 'autorizada', JSON.stringify(v2.corpo));
+      assert.match(v2.corpo.qrCode!, /\|2\|2\|2\|[0-9A-F]{40}$/);
+      modo = 'ok';
+
+      // Serviço paralisado (108) também vai para a contingência
+      religarDisjuntores();
+      modo = 'paralisada';
+      assert.equal((await emitir((await nova()).id)).corpo.situacao, 'contingencia');
+      modo = 'ok';
+      religarDisjuntores();
+      await chamar('POST', '/nfce/transmitir-pendentes', tokA);
+
+      // Cancelamento
+      const canc = await chamar('POST', `/nfce/${daVenda.corpo.id}/cancelar`, tokA, { justificativa: 'Venda cancelada a pedido do cliente' });
+      assert.equal(canc.corpo.situacao, 'cancelada', JSON.stringify(canc.corpo));
+      assert.equal((await chamar('GET', `/caixa/vendas-pdv/${venda.id}`, tokA)).corpo.nfce, 'cancelada');
+      assert.notEqual((await chamar('POST', `/nfce/da-venda/${venda.id}`, tokA)).corpo.id, daVenda.corpo.id, 'cancelada: a venda pode ter outra');
+
+      // Nada disso mexeu no estoque nem no financeiro
+      assert.equal(await estoque(prod.corpo.id), estoqueAntes, 'estoque intacto');
+      assert.equal(await lancamentosA(), lancAntes, 'nenhum lançamento financeiro');
+
+      // Lista paginada com abas; outra empresa não vê
+      const lista = (await chamar('GET', '/nfce?limite=50', tokA)).corpo as { ambiente: string; contagens: Record<string, number>; itens: Nfce[] };
+      assert.equal(lista.ambiente, 'homologacao');
+      assert.deepEqual(lista.contagens, { todos: 9, rascunho: 1, autorizada: 6, contingencia: 0, rejeitada: 0, cancelada: 2 }, JSON.stringify(lista.contagens));
+      assert.equal((await chamar('GET', '/nfce?aba=autorizada', tokA)).corpo.total, 6);
+      assert.equal((await chamar('GET', '/nfce', tokB)).corpo.total, 0);
+      assert.equal((await chamar('GET', `/nfce/${daVenda.corpo.id}`, tokB)).status, 404);
+    } finally {
+      sefaz.close();
+      delete process.env.NFCE_URL_SIMULADA;
     }
   });
 

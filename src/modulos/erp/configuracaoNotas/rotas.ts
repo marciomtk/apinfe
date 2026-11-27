@@ -21,8 +21,11 @@ const zNfe = z
   .refine((d) => !d.serie || Number(d.serie) <= 889, { message: 'Série de 0 a 889', path: ['serie'] });
 const zNfce = z
   .object({
+    /** homologacao = testes, sem valor fiscal */
+    ambiente: z.enum(['homologacao', 'producao']).default('homologacao'),
     jaEmite: z.boolean().default(false),
-    idCsc: z.string().trim().min(1, 'Campo obrigatório').max(20),
+    /** CSC: só para o QR Code versão 2 (o 3, padrão, não usa); id e código vão juntos */
+    idCsc: z.string().trim().max(20).default(''),
     /** Em branco mantém o CSC já informado */
     csc: z.string().trim().max(60).default(''),
     serie: zNumero.default('1'),
@@ -30,7 +33,7 @@ const zNfce = z
   })
   .refine((d) => !d.jaEmite || (d.serie && d.ultimoNumero), { message: 'Informe a série e o número da última nota', path: ['serie'] });
 
-type Nfce = { jaEmite: boolean; idCsc: string; serie: string; ultimoNumero: string };
+type Nfce = { ambiente?: 'homologacao' | 'producao'; jaEmite: boolean; idCsc: string; serie: string; ultimoNumero: string; ultimoNumeroHomologacao?: string };
 
 async function ler(trx: Trx) {
   const c = await trx.selectFrom('configuracaoNotas').select(['nfe', 'nfce', 'nfceCscCifrado', 'nfse']).executeTakeFirst();
@@ -38,7 +41,7 @@ async function ler(trx: Trx) {
   return {
     nfse: nfse?.success ? nfse.data : null,
     nfe: (c?.nfe as { jaEmitiu: boolean; serie: string; ultimoNumero: string } | null) ?? null,
-    nfce: c?.nfce ? { ...(c.nfce as Nfce), cscConfigurado: !!c.nfceCscCifrado } : null,
+    nfce: c?.nfce ? { ambiente: 'homologacao' as const, ...(c.nfce as Nfce), cscConfigurado: !!c.nfceCscCifrado } : null,
   };
 }
 
@@ -68,13 +71,15 @@ configuracaoNotasRotas.put('/nfce', exigirAdministrador, async (req, res) => {
   const { csc, ...d } = validar(zNfce, req.body);
   res.json(
     await noTenant(req, async (trx) => {
-      const atual = await trx.selectFrom('configuracaoNotas').select('nfceCscCifrado').executeTakeFirst();
-      if (!csc && !atual?.nfceCscCifrado) throw requisicaoInvalida('Informe o CSC', { csc: 'Campo obrigatório' });
+      const atual = await trx.selectFrom('configuracaoNotas').select(['nfceCscCifrado', 'nfce']).executeTakeFirst();
+      if (d.idCsc && !csc && !atual?.nfceCscCifrado) throw requisicaoInvalida('Informe o CSC', { csc: 'Campo obrigatório' });
       // A série do PDV online não pode ser a de um PDV instalado (cada um numera a sua)
       const instalado = await trx.selectFrom('pdvsInstalados').select('nome').where('serie', '=', Number(d.serie || 1)).executeTakeFirst();
       if (instalado)
         throw conflito(`A série ${Number(d.serie || 1)} é do PDV instalado "${instalado.nome}". O PDV online precisa de uma série só dele.`, { serie: `Série do PDV "${instalado.nome}"` });
-      await gravar(trx, { nfce: JSON.stringify(d), ...(csc ? { nfceCscCifrado: cifrar(csc) } : {}) });
+      // O último número de homologação é do sistema (a tela não mexe): mantém o gravado
+      const homologacao = (atual?.nfce as Nfce | null)?.ultimoNumeroHomologacao ?? '0';
+      await gravar(trx, { nfce: JSON.stringify({ ...d, ultimoNumeroHomologacao: homologacao }), ...(csc ? { nfceCscCifrado: cifrar(csc) } : {}) });
       return ler(trx);
     }),
   );

@@ -1,7 +1,8 @@
 import https from 'node:https';
 import zlib from 'node:zlib';
 import { ErroApi } from '../../../core/erros.js';
-import { assinaturaXml, escaparXml } from '../../../core/xmldsig.js';
+import { assinaturaXml, escaparXml } from '@rinocode/fiscal';
+import { criptoNode } from '@rinocode/fiscal/node';
 import { tagXml } from '../../../util.js';
 
 /*
@@ -113,7 +114,7 @@ export async function manifestar(pem: Pem, cnpj: string, chaves: string[], tipo:
       `<detEvento versao="1.00"><descEvento>${EVENTOS_MANIFESTACAO[tipo]}</descEvento>${xJust}</detEvento>`;
     // Forma canônica (C14N) do infEvento: herda o namespace da NF-e, declarado antes dos atributos
     const canonico = `<infEvento xmlns="${NS_NFE}" Id="${id}">${conteudo}</infEvento>`;
-    return `<evento versao="1.00"><infEvento Id="${id}">${conteudo}</infEvento>${assinaturaXml(id, canonico, pem.key, pem.cert)}</evento>`;
+    return `<evento versao="1.00"><infEvento Id="${id}">${conteudo}</infEvento>${assinaturaXml(criptoNode, id, canonico, pem.key, pem.cert)}</evento>`;
   });
   const dados = `<envEvento xmlns="${NS_NFE}" versao="1.00"><idLote>${String(Date.now()).slice(-15)}</idLote>${eventos.join('')}</envEvento>`;
   const ns = 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4';

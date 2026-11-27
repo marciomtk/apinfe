@@ -8,9 +8,8 @@ import { conflito, ErroApi, naoEncontrado, requisicaoInvalida } from '../../../c
 import { noTenant, validar, zData, zPaginacao, zUuid } from '../../../core/http.js';
 import type { Trx } from '../../../db/contexto.js';
 import { lerConfigNfse, opcaoSimples, type ConfigNfse } from './configuracao.js';
-import { agoraBrasilia, cancelamentoAssinado, dpsAssinada, type Ambiente, type EntradaDps } from './dps.js';
-import { gerarDanfse } from './danfse.js';
-import { chaveDaDps, consultarNfse, enviarDps, FalhaComunicacao, registrarEvento, type MensagemSefin, type Pem } from './sefin.js';
+import { agoraBrasilia, cancelamentoAssinado, dpsAssinada, gerarDanfse, type Ambiente, type EntradaDps } from '@rinocode/fiscal';
+import { chaveDaDps, consultarNfse, cripto, enviarDps, FalhaComunicacao, registrarEvento, type MensagemSefin, type Pem } from './sefin.js';
 
 /**
  * /api/nfse — Notas fiscais de serviço (padrão nacional). A nota nasce como rascunho (POST /), é emitida
@@ -444,7 +443,7 @@ nfseRotas.post('/:id/emitir', async (req, res) => {
     const mesmo = l.numeroDps && l.ambiente === ambiente && l.serie === ctx.config.serie;
     const numero = mesmo ? Number(l.numeroDps) : await proximoNumero(trx, ambiente, ctx.config.serie);
     const dhEmi = agoraBrasilia();
-    const { id: idDaDps, xml } = dpsAssinada(entradaDps(l, d, ctx, ambiente, numero, dhEmi, tomador), ctx.pem);
+    const { id: idDaDps, xml } = dpsAssinada(entradaDps(l, d, ctx, ambiente, numero, dhEmi, tomador), ctx.pem, cripto);
     await trx
       .updateTable('nfse')
       .set({
@@ -533,6 +532,7 @@ nfseRotas.post('/:id/cancelar', async (req, res) => {
     const { xml } = cancelamentoAssinado(
       { ambiente, dhEvento: agoraBrasilia(), ...(doc.length === 14 ? { cnpj: doc } : { cpf: doc }), chave: l.chaveAcesso, motivo: Number(b.motivo) as 1 | 2 | 9, justificativa: b.justificativa },
       ctx.pem,
+      cripto,
     );
     return { ambiente, pem: ctx.pem, chave: l.chaveAcesso, xml };
   });
@@ -580,5 +580,5 @@ nfseRotas.get('/:id/danfse', async (req, res) => {
     return { l, pdf };
   });
   res.setHeader('Content-Disposition', `inline; filename="DANFSe-${l.numeroNfse || l.chaveAcesso}.pdf"`);
-  res.type('application/pdf').send(pdf);
+  res.type('application/pdf').send(Buffer.from(pdf));
 });

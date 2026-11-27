@@ -1,4 +1,5 @@
-import { assinaturaXml, escaparXml } from '../../../core/xmldsig.js';
+import type { Cripto, Pem } from '../plataforma.js';
+import { assinaturaXml, escaparXml } from '../xml/xmldsig.js';
 
 /*
  * DPS (Declaração de Prestação de Serviço) e Pedido de Registro de Evento do Sistema Nacional NFS-e.
@@ -172,18 +173,19 @@ export function montarDps(e: EntradaDps) {
 }
 
 /** DPS assinada com o certificado A1 da empresa, pronta para a Sefin Nacional */
-export function dpsAssinada(e: EntradaDps, pem: { key: string; cert: string }) {
+export function dpsAssinada(e: EntradaDps, pem: Pem, cripto: Cripto) {
   const { id, corpo } = montarDps(e);
   // Forma canônica do infDPS: herda o namespace do DPS, declarado antes do Id
   const canonico = `<infDPS xmlns="${NS_NFSE}" Id="${id}">${corpo}</infDPS>`;
-  const xml = `<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="${NS_NFSE}" versao="${VERSAO_DPS}"><infDPS Id="${id}">${corpo}</infDPS>${assinaturaXml(id, canonico, pem.key, pem.cert)}</DPS>`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="${NS_NFSE}" versao="${VERSAO_DPS}"><infDPS Id="${id}">${corpo}</infDPS>${assinaturaXml(cripto, id, canonico, pem.key, pem.cert)}</DPS>`;
   return { id, xml };
 }
 
 /** Pedido de registro do evento de cancelamento (e101101), assinado */
 export function cancelamentoAssinado(
   e: { ambiente: Ambiente; dhEvento: string; cnpj?: string; cpf?: string; chave: string; motivo: 1 | 2 | 9; justificativa: string },
-  pem: { key: string; cert: string },
+  pem: Pem,
+  cripto: Cripto,
 ) {
   const id = `PRE${e.chave}101101`;
   const autor = soDigitos(e.cnpj) ? el('CNPJAutor', soDigitos(e.cnpj)) : el('CPFAutor', soDigitos(e.cpf));
@@ -191,7 +193,7 @@ export function cancelamentoAssinado(
     `${el('tpAmb', e.ambiente)}${el('verAplic', VERSAO_APLICATIVO)}${el('dhEvento', e.dhEvento)}${autor}${el('chNFSe', e.chave)}` +
     `<e101101><xDesc>Cancelamento de NFS-e</xDesc>${el('cMotivo', e.motivo)}${el('xMotivo', texto(e.justificativa, 255))}</e101101>`;
   const canonico = `<infPedReg xmlns="${NS_NFSE}" Id="${id}">${corpo}</infPedReg>`;
-  const xml = `<?xml version="1.0" encoding="UTF-8"?><pedRegEvento xmlns="${NS_NFSE}" versao="${VERSAO_DPS}"><infPedReg Id="${id}">${corpo}</infPedReg>${assinaturaXml(id, canonico, pem.key, pem.cert)}</pedRegEvento>`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><pedRegEvento xmlns="${NS_NFSE}" versao="${VERSAO_DPS}"><infPedReg Id="${id}">${corpo}</infPedReg>${assinaturaXml(cripto, id, canonico, pem.key, pem.cert)}</pedRegEvento>`;
   return { id, xml };
 }
 

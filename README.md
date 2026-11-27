@@ -36,7 +36,22 @@ src/
     erp/               auth (login, esqueci minha senha), pessoas (MÓDULO DE REFERÊNCIA)
   fiscal/              emissão NF-e/NFC-e (legado, ainda de um emitente só)
   testes/api.ts        teste de ponta a ponta (só banco local)
+pacotes/
+  fiscal/              @rinocode/fiscal — núcleo fiscal (workspace do npm)
 ```
+
+### Núcleo fiscal (`pacotes/fiscal`, `@rinocode/fiscal`)
+
+Monta, assina e transmite os documentos fiscais **sem banco e sem servidor**, para rodar igual na API, no PDV
+instalado (Electron) e, depois, no mobile. A API grava, numera e responde; o pacote só faz o documento.
+
+- `src/plataforma.ts`: o que o núcleo pede do ambiente (HTTP com mTLS, SHA-1/RSA, GZip). Para Node:
+  `plataformaNode()` de `@rinocode/fiscal/node`.
+- `src/erros.ts`: erros próprios (`FalhaComunicacao`, `CertificadoRecusado`, `CertificadoInvalido`); a API traduz
+  para `ErroApi` (`src/core/certificado.ts`, `src/modulos/erp/nfse/sefin.ts`).
+- Hoje: certificado A1, XMLDSig e NFS-e do padrão nacional (DPS, cancelamento, Sefin Nacional, DANFSe).
+  A seguir: NFC-e (com contingência offline) e NF-e.
+- O pacote não importa nada de `src/`. Checagem de tipos própria: `npx tsc --noEmit -p pacotes/fiscal`.
 
 Cada módulo tem `servico.ts` (esquemas zod + regras + banco) e `rotas.ts` (HTTP).
 

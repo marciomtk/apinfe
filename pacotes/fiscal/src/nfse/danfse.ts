@@ -1,7 +1,7 @@
 import { DOMParser } from '@xmldom/xmldom';
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
-import { LOGO_NFSE_PNG, LOGO_NFSE_PROPORCAO } from './logoNfse.js';
+import { LOGO_NFSE_PNG, LOGO_NFSE_PROPORCAO } from './logo.js';
 
 /*
  * DANFSe v2.0 gerado pelo próprio sistema a partir do XML da NFS-e autorizada: Nota Técnica SE/CGNFS-e nº 008,
@@ -149,7 +149,8 @@ const CINZA = 242; // 5% de densidade
 const PT = 2.54 / 72; // 1 ponto em cm
 const largura = (col: number, span = 1) => (X[col + span] ?? X_FIM) - X[col] - 0.06;
 
-export async function gerarDanfse(xml: string, opcoes: OpcoesDanfse): Promise<Buffer> {
+/** PDF do DANFSe (bytes) */
+export async function gerarDanfse(xml: string, opcoes: OpcoesDanfse): Promise<Uint8Array> {
   const docXml = new DOMParser().parseFromString(xml, 'text/xml');
   const inf = docXml.getElementsByTagName('infNFSe').item(0) as Element | null;
   if (!inf) throw new Error('XML sem infNFSe');
@@ -493,5 +494,5 @@ export async function gerarDanfse(xml: string, opcoes: OpcoesDanfse): Promise<Bu
     p.restoreGraphicsState();
   }
 
-  return Buffer.from(pdf.output('arraybuffer'));
+  return new Uint8Array(pdf.output('arraybuffer'));
 }

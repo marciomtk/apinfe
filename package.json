@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "pacotes/*"
+  ],
   "scripts": {
     "dev": "nodemon",
     "start": "tsx src/server.ts",
@@ -17,6 +20,7 @@
   "dependencies": {
     "@nfewizard/danfe": "^1.0.7",
     "@nfewizard/nfce": "^1.0.6",
+    "@rinocode/fiscal": "*",
     "@xmldom/xmldom": "^0.8.15",
     "aws4fetch": "^1.0.20",
     "dotenv": "^18.0.5",

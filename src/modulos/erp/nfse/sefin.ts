@@ -1,34 +1,14 @@
-import http from 'node:http';
-import https from 'node:https';
-import zlib from 'node:zlib';
+import { CertificadoRecusado, clienteSefinNfse, FalhaComunicacao as FalhaFiscal, type Ambiente, type Pem } from '@rinocode/fiscal';
+import { plataformaNode } from '@rinocode/fiscal/node';
 import { ErroApi } from '../../../core/erros.js';
-import type { Ambiente } from './dps.js';
 
 /*
- * Cliente da Sefin Nacional NFS-e, com o certificado A1 da empresa
- * (mTLS ICP-Brasil, "Autenticação Cliente"). Endereços dos links oficiais (gov.br/nfse → APIs - Produção e
- * Produção Restrita); as variáveis NFSE_URL_* trocam o endereço (testes com um servidor simulado).
- * As mensagens são JSON; o XML vai e volta compactado (GZip) em base64:
- *   POST /nfse                    { dpsXmlGZipB64 } → 201 { chaveAcesso, nfseXmlGZipB64, alertas } | 4xx { erros }
- *   GET  /dps/{idDps}             → { chaveAcesso } (a NFS-e gerada por aquela DPS, se houver)
- *   GET  /nfse/{chave}            → { nfseXmlGZipB64 }
- *   POST /nfse/{chave}/eventos    { pedidoRegistroEventoXmlGZipB64 } → { eventoXmlGZipB64 } | { erros }
- * O DANFSe não vem mais do ADN (API suspensa pela NT 008/2026): é gerado em danfse.ts a partir do XML.
+ * Sefin Nacional NFS-e na API: o cliente é do núcleo fiscal (@rinocode/fiscal); aqui ficam o endereço
+ * (NFSE_URL_SEFIN_* troca pelo servidor simulado dos testes, lido a cada chamada) e a tradução dos erros
+ * para a resposta da API.
  */
 
-/** Lido a cada chamada (os testes apontam para um servidor simulado) */
-const URLS = (a: Ambiente) =>
-  a === 1
-    ? { sefin: process.env.NFSE_URL_SEFIN_PRODUCAO || 'https://sefin.nfse.gov.br/SefinNacional' }
-    : { sefin: process.env.NFSE_URL_SEFIN_HOMOLOGACAO || 'https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional' };
-const TEMPO_LIMITE = 60_000;
-
-export type Pem = { key: string; cert: string };
-export interface MensagemSefin {
-  codigo: string;
-  descricao: string;
-  complemento?: string;
-}
+export type { MensagemSefin, Pem, RetornoEmissao, RetornoEvento } from '@rinocode/fiscal';
 
 /** Falha de comunicação: não se sabe se a Sefin recebeu (a próxima emissão confere pela DPS antes de reenviar) */
 export class FalhaComunicacao extends ErroApi {
@@ -37,117 +17,28 @@ export class FalhaComunicacao extends ErroApi {
   }
 }
 
-const gzipB64 = (xml: string) => zlib.gzipSync(Buffer.from(xml, 'utf8')).toString('base64');
-const deGzipB64 = (b64: string) => zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('utf8');
+const plataforma = plataformaNode();
 
-type Resposta = { status: number; corpo: Buffer; tipo: string };
-
-function requisitar(url: string, metodo: 'GET' | 'POST', pem: Pem, json?: unknown): Promise<Resposta> {
-  const corpo = json === undefined ? undefined : Buffer.from(JSON.stringify(json), 'utf8');
-  const alvo = new URL(url);
-  const cliente = alvo.protocol === 'http:' ? http : https;
-  return new Promise((resolve, reject) => {
-    const req = cliente.request(
-      alvo,
-      {
-        method: metodo,
-        ...(alvo.protocol === 'https:' && { key: pem.key, cert: pem.cert }),
-        timeout: TEMPO_LIMITE,
-        headers: { Accept: 'application/json', ...(corpo && { 'Content-Type': 'application/json', 'Content-Length': corpo.length }) },
-      },
-      (res) => {
-        const partes: Buffer[] = [];
-        res.on('data', (p: Buffer) => partes.push(p));
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, corpo: Buffer.concat(partes), tipo: String(res.headers['content-type'] ?? '') }));
-        res.on('error', reject);
-      },
-    );
-    req.on('timeout', () => req.destroy(new Error('tempo esgotado')));
-    req.on('error', (e) => reject(new FalhaComunicacao(`Não foi possível acessar o Sistema Nacional NFS-e (${e.message})`)));
-    req.end(corpo);
+const cliente = () =>
+  clienteSefinNfse({
+    plataforma,
+    urls: { 1: process.env.NFSE_URL_SEFIN_PRODUCAO, 2: process.env.NFSE_URL_SEFIN_HOMOLOGACAO },
   });
-}
 
-/** Lê um campo da resposta sem depender da caixa (a API devolve camelCase; alguns retornos vêm em PascalCase) */
-function campo(o: unknown, nome: string): unknown {
-  if (!o || typeof o !== 'object') return undefined;
-  const k = Object.keys(o).find((x) => x.toLowerCase() === nome.toLowerCase());
-  return k ? (o as Record<string, unknown>)[k] : undefined;
-}
-const textoDe = (v: unknown) => (v === undefined || v === null ? '' : String(v));
-
-/** Na emissão a lista vem em "erros"; nos eventos, em "erro" (singular) */
-function mensagens(o: unknown, nome: 'erros' | 'alertas'): MensagemSefin[] {
-  const lista = campo(o, nome) ?? (nome === 'erros' ? campo(o, 'erro') : undefined);
-  const itens = Array.isArray(lista) ? lista : lista ? [lista] : [];
-  return itens.map((m) => (typeof m !== 'object' ? { codigo: '', descricao: textoDe(m) } : {
-    codigo: textoDe(campo(m, 'codigo')),
-    descricao: textoDe(campo(m, 'descricao') ?? campo(m, 'mensagem')),
-    ...(campo(m, 'complemento') ? { complemento: textoDe(campo(m, 'complemento')) } : {}),
-  }));
-}
-
-function lerJson(r: Resposta): unknown {
-  const t = r.corpo.toString('utf8');
+async function traduzir<T>(fn: () => Promise<T>): Promise<T> {
   try {
-    return t ? JSON.parse(t) : {};
-  } catch {
-    if (r.status === 401 || r.status === 403)
-      throw new ErroApi(502, 'O Sistema Nacional NFS-e recusou o certificado digital da empresa (confira se é o e-CNPJ A1 da empresa e se está válido)', 'sefin_certificado');
-    throw new FalhaComunicacao(`O Sistema Nacional NFS-e respondeu ${r.status} sem dados${t ? `: ${t.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)}` : ''}`);
+    return await fn();
+  } catch (e) {
+    if (e instanceof FalhaFiscal) throw new FalhaComunicacao(e.message);
+    if (e instanceof CertificadoRecusado) throw new ErroApi(502, e.message, 'sefin_certificado');
+    throw e;
   }
 }
 
-export type RetornoEmissao =
-  | { autorizada: true; chave: string; xml: string; alertas: MensagemSefin[] }
-  | { autorizada: false; erros: MensagemSefin[] };
+export const enviarDps = (a: Ambiente, pem: Pem, xml: string) => traduzir(() => cliente().enviarDps(a, pem, xml));
+export const chaveDaDps = (a: Ambiente, pem: Pem, idDps: string) => traduzir(() => cliente().chaveDaDps(a, pem, idDps));
+export const consultarNfse = (a: Ambiente, pem: Pem, chave: string) => traduzir(() => cliente().consultarNfse(a, pem, chave));
+export const registrarEvento = (a: Ambiente, pem: Pem, chave: string, xml: string) => traduzir(() => cliente().registrarEvento(a, pem, chave, xml));
 
-/** Envia a DPS assinada; devolve a NFS-e gerada ou os erros da validação */
-export async function enviarDps(ambiente: Ambiente, pem: Pem, xmlDps: string): Promise<RetornoEmissao> {
-  const r = await requisitar(`${URLS(ambiente).sefin}/nfse`, 'POST', pem, { dpsXmlGZipB64: gzipB64(xmlDps) });
-  const j = lerJson(r);
-  const b64 = textoDe(campo(j, 'nfseXmlGZipB64'));
-  if (r.status >= 200 && r.status < 300 && b64) {
-    const xml = deGzipB64(b64);
-    return { autorizada: true, chave: textoDe(campo(j, 'chaveAcesso')) || chaveDoXml(xml), xml, alertas: mensagens(j, 'alertas') };
-  }
-  const erros = mensagens(j, 'erros');
-  if (r.status >= 500 && !erros.length) throw new FalhaComunicacao(`O Sistema Nacional NFS-e está indisponível no momento (${r.status}). Tente de novo em instantes.`);
-  return { autorizada: false, erros: erros.length ? erros : [{ codigo: String(r.status), descricao: 'O Sistema Nacional NFS-e não aceitou a DPS' }] };
-}
-
-/** Chave de acesso da NFS-e gerada pela DPS (null = nenhuma NFS-e para essa DPS) */
-export async function chaveDaDps(ambiente: Ambiente, pem: Pem, idDps: string): Promise<string | null> {
-  const r = await requisitar(`${URLS(ambiente).sefin}/dps/${idDps}`, 'GET', pem);
-  if (r.status === 404 || r.status === 204) return null;
-  const j = lerJson(r);
-  const chave = textoDe(campo(j, 'chaveAcesso'));
-  return r.status < 300 && /^\d{6}[0-9A-Z]{14}\d{30}$/.test(chave) ? chave : null;
-}
-
-/** XML da NFS-e pela chave de acesso */
-export async function consultarNfse(ambiente: Ambiente, pem: Pem, chave: string): Promise<string | null> {
-  const r = await requisitar(`${URLS(ambiente).sefin}/nfse/${chave}`, 'GET', pem);
-  if (r.status === 404) return null;
-  const b64 = textoDe(campo(lerJson(r), 'nfseXmlGZipB64'));
-  return b64 ? deGzipB64(b64) : null;
-}
-
-export type RetornoEvento = { registrado: true; xml: string } | { registrado: false; erros: MensagemSefin[] };
-
-export async function registrarEvento(ambiente: Ambiente, pem: Pem, chave: string, xmlPedido: string): Promise<RetornoEvento> {
-  const r = await requisitar(`${URLS(ambiente).sefin}/nfse/${chave}/eventos`, 'POST', pem, { pedidoRegistroEventoXmlGZipB64: gzipB64(xmlPedido) });
-  const j = lerJson(r);
-  const b64 = textoDe(campo(j, 'eventoXmlGZipB64'));
-  if (r.status >= 200 && r.status < 300 && b64) return { registrado: true, xml: deGzipB64(b64) };
-  const erros = mensagens(j, 'erros');
-  // 500 com a lista vazia: a Sefin falhou ao processar o pedido (já passou do esquema e da assinatura)
-  if (r.status >= 500 && !erros.length)
-    throw new FalhaComunicacao(
-      `O Sistema Nacional NFS-e não conseguiu processar o cancelamento (erro interno ${r.status}, sem motivo informado). A nota continua autorizada; tente de novo mais tarde.`,
-    );
-  return { registrado: false, erros: erros.length ? erros : [{ codigo: String(r.status), descricao: 'O Sistema Nacional NFS-e não registrou o cancelamento' }] };
-}
-
-/** Chave de acesso no Id da NFS-e ("NFS" + 50 posições) */
-export const chaveDoXml = (xml: string) => xml.match(/<infNFSe[^>]*\bId="NFS([0-9A-Z]{50})"/)?.[1] ?? '';
+/** Criptografia do Node, para assinar a DPS e os eventos */
+export const cripto = plataforma.cripto;

@@ -76,10 +76,11 @@ function campo(o: unknown, nome: string): unknown {
 }
 const textoDe = (v: unknown) => (v === undefined || v === null ? '' : String(v));
 
+/** Na emissão a lista vem em "erros"; nos eventos, em "erro" (singular) */
 function mensagens(o: unknown, nome: 'erros' | 'alertas'): MensagemSefin[] {
-  const lista = campo(o, nome);
+  const lista = campo(o, nome) ?? (nome === 'erros' ? campo(o, 'erro') : undefined);
   const itens = Array.isArray(lista) ? lista : lista ? [lista] : [];
-  return itens.map((m) => ({
+  return itens.map((m) => (typeof m !== 'object' ? { codigo: '', descricao: textoDe(m) } : {
     codigo: textoDe(campo(m, 'codigo')),
     descricao: textoDe(campo(m, 'descricao') ?? campo(m, 'mensagem')),
     ...(campo(m, 'complemento') ? { complemento: textoDe(campo(m, 'complemento')) } : {}),
@@ -140,7 +141,11 @@ export async function registrarEvento(ambiente: Ambiente, pem: Pem, chave: strin
   const b64 = textoDe(campo(j, 'eventoXmlGZipB64'));
   if (r.status >= 200 && r.status < 300 && b64) return { registrado: true, xml: deGzipB64(b64) };
   const erros = mensagens(j, 'erros');
-  if (r.status >= 500 && !erros.length) throw new FalhaComunicacao(`O Sistema Nacional NFS-e está indisponível no momento (${r.status}). Tente de novo em instantes.`);
+  // 500 com a lista vazia: a Sefin falhou ao processar o pedido (já passou do esquema e da assinatura)
+  if (r.status >= 500 && !erros.length)
+    throw new FalhaComunicacao(
+      `O Sistema Nacional NFS-e não conseguiu processar o cancelamento (erro interno ${r.status}, sem motivo informado). A nota continua autorizada; tente de novo mais tarde.`,
+    );
   return { registrado: false, erros: erros.length ? erros : [{ codigo: String(r.status), descricao: 'O Sistema Nacional NFS-e não registrou o cancelamento' }] };
 }
 

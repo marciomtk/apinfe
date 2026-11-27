@@ -15,7 +15,8 @@
     "teste": "tsx src/teste.ts",
     "status": "tsx src/status.ts",
     "db:testar": "tsx src/db/testarIsolamento.ts",
-    "teste:api": "tsx src/testes/api.ts"
+    "teste:api": "tsx src/testes/api.ts",
+    "teste:fiscal": "tsx pacotes/fiscal/testes/nfce.teste.ts"
   },
   "dependencies": {
     "@nfewizard/danfe": "^1.0.7",

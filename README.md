@@ -49,9 +49,15 @@ instalado (Electron) e, depois, no mobile. A API grava, numera e responde; o pac
   `plataformaNode()` de `@rinocode/fiscal/node`.
 - `src/erros.ts`: erros próprios (`FalhaComunicacao`, `CertificadoRecusado`, `CertificadoInvalido`); a API traduz
   para `ErroApi` (`src/core/certificado.ts`, `src/modulos/erp/nfse/sefin.ts`).
-- Hoje: certificado A1, XMLDSig e NFS-e do padrão nacional (DPS, cancelamento, Sefin Nacional, DANFSe).
-  A seguir: NFC-e (com contingência offline) e NF-e.
+- Hoje: certificado A1, XMLDSig, NFS-e do padrão nacional (DPS, cancelamento, Sefin Nacional, DANFSe) e
+  NFC-e (`src/nfe`): montagem e assinatura (leiaute 4.00), QR Code 3 (NT 2025.001, sem CSC; em contingência,
+  assinado com o A1) e 2 (com CSC), contingência off-line (tpEmis 9), e o cliente SOAP dos web services 4.00
+  por UF (status, autorização síncrona, consulta, cancelamento, inutilização). A seguir: NF-e.
+- `src/nfe/uf.ts`: autorizador de cada UF, web services e URLs de QR Code/consulta (fontes no arquivo).
+- `src/node/icpBrasil.ts`: raízes da ICP-Brasil, que os servidores das SEFAZ usam e o Node não traz.
 - O pacote não importa nada de `src/`. Checagem de tipos própria: `npx tsc --noEmit -p pacotes/fiscal`.
+- Teste: `npm run teste:fiscal` (sem rede; SEFAZ simulada; valida os XML contra os esquemas oficiais em
+  `pacotes/fiscal/esquemas/nfe` com Python + lxml).
 
 Cada módulo tem `servico.ts` (esquemas zod + regras + banco) e `rotas.ts` (HTTP).
 

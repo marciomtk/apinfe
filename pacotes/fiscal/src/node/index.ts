@@ -1,14 +1,16 @@
 import { createHash, createSign } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
-import type { SecureContextOptions } from 'node:tls';
+import tls, { type SecureContextOptions } from 'node:tls';
 import zlib from 'node:zlib';
 import { FalhaComunicacao } from '../erros.js';
 import type { Cripto, Plataforma, RequisicaoHttp, RespostaHttp, Transporte } from '../plataforma.js';
+import { RAIZES_ICP_BRASIL } from './icpBrasil.js';
 
 /*
  * Implementação da plataforma para Node: a API e o PDV instalado (Electron, processo principal).
  * mTLS com o A1 da empresa direto no https do Node; http:// só para os servidores simulados dos testes.
+ * Autoridades aceitas no certificado do servidor: as do Node + as raízes da ICP-Brasil (SEFAZ/SVRS) + as de `ca`.
  */
 
 export const criptoNode: Cripto = {
@@ -25,6 +27,7 @@ export interface OpcoesTransporteNode {
 }
 
 export function transporteNode(opcoes: OpcoesTransporteNode = {}): Transporte {
+  const ca = [...tls.rootCertificates, ...RAIZES_ICP_BRASIL, ...(opcoes.ca ? [opcoes.ca].flat() : [])] as SecureContextOptions['ca'];
   return (r: RequisicaoHttp) => {
     const alvo = new URL(r.url);
     const seguro = alvo.protocol === 'https:';
@@ -35,7 +38,7 @@ export function transporteNode(opcoes: OpcoesTransporteNode = {}): Transporte {
         alvo,
         {
           method: r.metodo,
-          ...(seguro && { key: r.certificado.key, cert: r.certificado.cert, ...(opcoes.ca && { ca: opcoes.ca }) }),
+          ...(seguro && { key: r.certificado.key, cert: r.certificado.cert, ca }),
           timeout: r.tempoLimiteMs ?? 60_000,
           headers: { ...r.cabecalhos, ...(corpo && { 'Content-Length': corpo.length }) },
         },

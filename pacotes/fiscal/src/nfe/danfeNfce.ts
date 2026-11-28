@@ -12,7 +12,7 @@ import QRCode from 'qrcode';
 
 export interface OpcoesDanfeNfce {
   cancelada?: boolean;
-  /** Largura do papel em mm (padrão 80; 58 também funciona) */
+  /** Largura da bobina em mm (padrão 80; 58 também funciona) */
   largura?: number;
 }
 
@@ -41,9 +41,13 @@ type Op = (pdf: jsPDF) => void;
 
 /** PDF do DANFE NFC-e (bytes) */
 export async function gerarDanfeNfce(xml: string, opcoes: OpcoesDanfeNfce = {}): Promise<Uint8Array> {
-  const L = opcoes.largura ?? 80;
-  const M = 4;
+  // A página tem a largura que a térmica imprime de fato (bobina de 80 mm → 72 mm; 58 mm → 48 mm), como a impressão
+  // do caixa: com a página de 80 mm, o lado direito saía cortado na escala 100%
+  const bobina = opcoes.largura ?? 80;
+  const L = bobina === 80 ? 72 : bobina === 58 ? 48 : bobina - 8;
+  const M = 1.5;
   const W = L - 2 * M;
+  const MV = 3;
   const nfe = bloco(xml, 'NFe') || xml;
   const inf = bloco(nfe, 'infNFe');
   const ide = bloco(inf, 'ide');
@@ -61,15 +65,17 @@ export async function gerarDanfeNfce(xml: string, opcoes: OpcoesDanfeNfce = {}):
 
   // Duas passagens: mede a altura com um PDF de rascunho e depois desenha no tamanho certo
   const ops: Op[] = [];
-  let y = M;
+  let y = MV;
   const medida = new jsPDF({ unit: 'mm', format: [L, 200] });
-  const linhas = (texto: string, tamanho: number, largura = W) => {
+  // Mede na mesma fonte em que vai imprimir (o negrito é mais largo: medido em normal, a linha passava da borda)
+  const linhas = (texto: string, tamanho: number, largura = W, negrito = false) => {
+    medida.setFont('helvetica', negrito ? 'bold' : 'normal');
     medida.setFontSize(tamanho);
     return medida.splitTextToSize(texto, largura) as string[];
   };
   const texto = (t: string, o: { tamanho?: number; negrito?: boolean; alinhar?: 'left' | 'center' | 'right'; x?: number; largura?: number; cor?: [number, number, number] } = {}) => {
     const tamanho = o.tamanho ?? 7;
-    const ls = linhas(t, tamanho, o.largura ?? W);
+    const ls = linhas(t, tamanho, o.largura ?? W, o.negrito);
     const alt = tamanho * 0.42;
     const y0 = y;
     ops.push((pdf) => {
@@ -123,7 +129,7 @@ export async function gerarDanfeNfce(xml: string, opcoes: OpcoesDanfeNfce = {}):
   fio();
 
   /* II — título */
-  texto('Documento Auxiliar da Nota Fiscal de Consumidor Eletrônica', { tamanho: 7, negrito: true, alinhar: 'center' });
+  texto('Documento Auxiliar da Nota Fiscal de Consumidor Eletrônica', { tamanho: 6.5, negrito: true, alinhar: 'center' });
   if (homologacao) texto('EMITIDA EM AMBIENTE DE HOMOLOGAÇÃO - SEM VALOR FISCAL', { tamanho: 7, negrito: true, alinhar: 'center' });
   fio();
 
@@ -206,7 +212,7 @@ export async function gerarDanfeNfce(xml: string, opcoes: OpcoesDanfeNfce = {}):
   if (Number(tag(tot, 'vTotTrib'))) texto(`Tributos totais incidentes (Lei Federal 12.741/2012): R$ ${brl(tag(tot, 'vTotTrib'))}`, { tamanho: 6, alinhar: 'center' });
   const infCpl = tag(bloco(inf, 'infAdic'), 'infCpl');
   if (infCpl) texto(infCpl, { tamanho: 6, alinhar: 'center' });
-  y += M;
+  y += MV;
 
   const altura = Math.max(y, 60);
   const pdf = new jsPDF({ unit: 'mm', format: [L, altura], orientation: altura < L ? 'landscape' : 'portrait', compress: true });

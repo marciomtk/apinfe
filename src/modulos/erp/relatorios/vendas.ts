@@ -98,7 +98,7 @@ type ItemOs = {
 };
 /** Custo gravado no item (número), ou null para calcular (venda de antes de gravar o custo) */
 const custoGravado = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-type DadosOs = { servicos?: ItemOs[]; produtos?: ItemOs[]; desconto?: number; descontoTipo?: 'valor' | 'percentual'; clienteNome?: string; responsavel?: string };
+export type DadosOs = { servicos?: ItemOs[]; produtos?: ItemOs[]; desconto?: number; descontoTipo?: 'valor' | 'percentual'; clienteNome?: string; responsavel?: string };
 
 const dataBrasilia = (d: Date) => new Date(d.getTime() - 3 * 3_600_000).toISOString().slice(0, 10);
 const rotuloPdv = (n: number) => `PDV nº ${String(n).padStart(6, '0')}`;
@@ -107,7 +107,7 @@ const TIPO_ITEM: Record<TipoItem, string> = { produto: 'Produto', servico: 'Serv
 const ORIGEM: Record<string, string> = { todas: 'PDV e ordens de serviço', pdv: 'Frente de caixa (PDV)', os: 'Ordens de serviço' };
 
 /** Bruto, desconto e líquido da OS (desconto em valor ou %; nunca maior que o bruto) */
-function totaisOs(d: DadosOs) {
+export function totaisOs(d: DadosOs) {
   const bruto = r2([...(d.servicos ?? []), ...(d.produtos ?? [])].reduce((s, i) => s + num(i.quantidade) * num(i.valorUnitario), 0));
   const desconto = r2(Math.min(bruto, Math.max(0, d.descontoTipo === 'percentual' ? (bruto * num(d.desconto)) / 100 : num(d.desconto))));
   return { bruto, desconto, liquido: r2(bruto - desconto) };
@@ -126,7 +126,7 @@ function ratear(itens: Omit<ItemVenda, 'desconto' | 'liquido' | 'custoTotal' | '
  * Vendas do período (PDV e/ou OS concluídas com conta a receber), com os itens. `comCusto`: o custo de cada item —
  * o gravado na venda; sem ele (venda de antes de gravar o custo), o de hoje, marcado como estimado.
  */
-async function carregarVendas(trx: Trx, f: { de: string; ate: string; origem?: FiltroRelatorio['origem']; comCusto?: boolean }): Promise<Venda[]> {
+export async function carregarVendas(trx: Trx, f: { de: string; ate: string; origem?: FiltroRelatorio['origem']; comCusto?: boolean }): Promise<Venda[]> {
   const comPdv = f.origem !== 'os';
   const comOs = f.origem !== 'pdv';
   const [vendasPdv, ordens, usuarios] = await Promise.all([
@@ -259,7 +259,7 @@ async function completarCustos(trx: Trx, vendas: Venda[]) {
 }
 
 /** Cliente padrão do PDV ("CONSUMIDOR NÃO INFORMADO"): fora dos rankings de clientes */
-async function clientePadrao(trx: Trx) {
+export async function clientePadrao(trx: Trx) {
   return (await trx.selectFrom('configuracaoPdv').select('clientePadraoId').executeTakeFirst())?.clientePadraoId ?? null;
 }
 

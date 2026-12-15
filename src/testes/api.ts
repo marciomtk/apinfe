@@ -3072,6 +3072,87 @@ try {
     }
   });
 
+  await passo('ERP: dashboard (os números batem com os relatórios; período anterior; saldo do dia; isolamento)', async () => {
+    type Painel = {
+      anterior: { de: string; ate: string };
+      faturamento: { total: number; vendas: number; serie: { data: string; valor: number | null; anterior: number }[] };
+      recebido: { total: number; serie: { valor: number | null }[] };
+      pago: { total: number };
+      origens: { mes: string; pdv: number; os: number }[];
+      mensal: { mes: string; atual: number | null; anterior: number; parcial: { ate: string; anterior: number } | null }[];
+      saldo: { total: number; contas: { saldo: number }[]; serie: { data: string; saldo: number | null }[] };
+      produtos: { nome: string; valor: number }[];
+      clientes: { nome: string; valor: number }[];
+      ultimasVendas: { origem: string; valor: number }[];
+      vencimentos: { receber: { vencido: number; quantidadeVencidas: number } };
+    };
+    const painel = async (q: string, tok = tokA) => {
+      const r = await chamar('GET', `/dashboard?${q}`, tok);
+      assert.equal(r.status, 200, JSON.stringify(r.corpo));
+      return r.corpo as Painel;
+    };
+    const destaque = async (modulo: string, chave: string, q: string, rotulo: string) =>
+      ((await chamar('GET', `/relatorios/${modulo}/${chave}?${q}`, tokA)).corpo as { destaques: { rotulo: string; valor: number }[] }).destaques.find((d) => d.rotulo === rotulo)?.valor ?? 0;
+    const hoje = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
+    const r2 = (v: number) => Math.round(v * 100) / 100;
+
+    // Junho de 2025 (a OS de 130 do teste de vendas): mesmos valores dos relatórios; anterior = maio inteiro
+    const junho = 'de=2025-06-01&ate=2025-06-30';
+    const p = await painel(junho);
+    assert.deepEqual(p.anterior, { de: '2025-05-01', ate: '2025-05-31' });
+    assert.equal(p.faturamento.total, await destaque('vendas', 'total-de-vendas-por-mes', junho, 'Valor líquido'));
+    assert.equal(p.faturamento.vendas, await destaque('vendas', 'total-de-vendas-por-mes', junho, 'Vendas'));
+    assert.equal(p.recebido.total, await destaque('financeiro', 'relacao-detalhada-de-recebimentos-e-pagamentos', junho, 'Recebido'));
+    assert.equal(p.pago.total, await destaque('financeiro', 'relacao-detalhada-de-recebimentos-e-pagamentos', junho, 'Pago'));
+    // Série acumulada: 30 dias, o último dia = o total; junho todo no passado, sem dia vazio
+    assert.equal(p.faturamento.serie.length, 30);
+    assert.equal(p.faturamento.serie.at(-1)!.valor, p.faturamento.total);
+    assert.equal(p.recebido.serie.at(-1)!.valor, p.recebido.total);
+    // Seis meses terminando em junho; a OS (130) cai em junho, do lado das OS; 12 meses no faturamento mensal
+    assert.deepEqual(p.origens.map((o) => o.mes), ['2025-01', '2025-02', '2025-03', '2025-04', '2025-05', '2025-06']);
+    assert.ok(p.origens.at(-1)!.os >= 130);
+    assert.equal(r2(p.origens.at(-1)!.os + p.origens.at(-1)!.pdv), p.faturamento.total);
+    assert.equal(p.mensal.length, 12);
+    assert.equal(p.mensal.at(-1)!.atual, p.faturamento.total);
+    assert.ok(p.mensal.every((m) => m.parcial === null), 'meses todos no passado: nenhum em andamento');
+    assert.ok(p.produtos.some((x) => x.nome === 'Alinhamento' && x.valor > 0));
+    assert.ok(p.clientes.some((c) => c.nome === 'Cliente Vendas'));
+    // A 2ª parcela da OS (30, venceu em 10/07/2025) está vencida
+    assert.ok(p.vencimentos.receber.vencido >= 30 && p.vencimentos.receber.quantidadeVencidas >= 1);
+
+    // Período de dias soltos: o anterior são os dias logo antes
+    assert.deepEqual((await painel('de=2025-03-10&ate=2025-03-19')).anterior, { de: '2025-02-28', ate: '2025-03-09' });
+
+    // Mês atual até hoje: o saldo de hoje na série = o saldo das contas; dias futuros sem valor; as vendas de hoje aparecem
+    const mesAtual = `de=${hoje.slice(0, 7)}-01&ate=${hoje}`;
+    const atual = await painel(mesAtual);
+    assert.equal(atual.saldo.serie.at(-1)!.saldo, atual.saldo.total);
+    assert.equal(atual.saldo.total, r2(atual.saldo.contas.reduce((s, c) => s + c.saldo, 0)));
+    assert.ok(atual.saldo.contas.every((c, i, l) => i === 0 || Math.abs(l[i - 1].saldo) >= Math.abs(c.saldo)), 'contas pelo tamanho do saldo (a negativa não some)');
+    assert.equal(atual.faturamento.total, await destaque('vendas', 'total-de-vendas-por-mes', mesAtual, 'Valor líquido'));
+    // Mês em andamento no faturamento mensal: comparado com o mesmo mês do ano anterior até o mesmo dia
+    const emAndamento = atual.mensal.at(-1)!;
+    assert.equal(emAndamento.atual, atual.faturamento.total);
+    assert.equal(emAndamento.parcial?.ate, hoje);
+    assert.ok(emAndamento.parcial!.anterior <= emAndamento.anterior + 0.001);
+    assert.ok(atual.mensal.slice(0, -1).every((m) => m.parcial === null));
+    // Período no mês que vem: o mês futuro fica sem valor; o de hoje continua em andamento
+    const proximo = new Date(Date.UTC(+hoje.slice(0, 4), +hoje.slice(5, 7), 1)).toISOString().slice(0, 10);
+    const futuro = await painel(`de=${proximo}&ate=${proximo}`);
+    assert.equal(futuro.mensal.at(-1)!.atual, null, 'mês futuro sem valor');
+    assert.equal(futuro.mensal.at(-2)!.parcial?.ate, hoje);
+    assert.ok(atual.ultimasVendas.length > 0);
+    const fimDoMes = `${hoje.slice(0, 7)}-${String(new Date(Date.UTC(+hoje.slice(0, 4), +hoje.slice(5, 7), 0)).getUTCDate()).padStart(2, '0')}`;
+    if (fimDoMes > hoje) assert.equal((await painel(`de=${hoje.slice(0, 7)}-01&ate=${fimDoMes}`)).faturamento.serie.at(-1)!.valor, null, 'dia futuro sem valor');
+
+    // Outra empresa não vê nada; período inválido
+    const b = await painel(junho, tokB);
+    assert.deepEqual([b.faturamento.total, b.clientes.length, b.produtos.length], [0, 0, 0]);
+    assert.equal((await chamar('GET', '/dashboard?de=2025-06-30&ate=2025-06-01', tokA)).status, 400);
+    assert.equal((await chamar('GET', '/dashboard?de=2024-01-01&ate=2025-06-30', tokA)).status, 400);
+    assert.equal((await chamar('GET', '/dashboard', tokA)).status, 400);
+  });
+
   await passo('ERP: relatórios de Compras (só compras, desconto e frete rateados, finalidade pela natureza) e visão de caixa no agendador', async () => {
     type Rel = { linhas: Record<string, string | number | null>[]; destaques: { rotulo: string; valor: number }[]; grafico?: { tipo: string; linhas?: Record<string, string | number>[] } };
     const rel = async (chave: string, q: string, tok = tokA) => {

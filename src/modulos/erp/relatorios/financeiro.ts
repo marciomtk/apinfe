@@ -45,7 +45,7 @@ const SEM_CENTRO = 'Sem centro de custo';
 const RATEIO = 'Rateio (várias categorias)';
 
 /** "Descrição (2/3)" quando o lançamento tem mais de uma parcela */
-function rotuloParcela(x: { descricao: string; descricaoParcela?: string | null; numero: number; totalParcelas: number }) {
+export function rotuloParcela(x: { descricao: string; descricaoParcela?: string | null; numero: number; totalParcelas: number }) {
   const base = x.descricaoParcela || x.descricao;
   return x.totalParcelas > 1 ? `${base} (${x.numero}/${x.totalParcelas})` : base;
 }
@@ -65,7 +65,7 @@ interface Nomes {
   contaPadrao: string | null;
 }
 
-async function carregarNomes(trx: Trx, pessoaIds: Iterable<string | null | undefined>): Promise<Nomes> {
+export async function carregarNomes(trx: Trx, pessoaIds: Iterable<string | null | undefined>): Promise<Nomes> {
   const ids = [...new Set([...pessoaIds].filter((x): x is string => !!x))];
   const [categorias, centros, contas, formas] = await Promise.all([
     trx.selectFrom('categoriasFinanceiras').select(['id', 'nome', 'paiId']).execute(),
@@ -239,7 +239,7 @@ interface BaixaInfo extends BaseLanc {
 }
 
 /** Baixas (pagamentos/recebimentos) feitas no período */
-async function carregarBaixas(trx: Trx, f: { tipo?: TipoLanc; de: string; ate: string }): Promise<BaixaInfo[]> {
+export async function carregarBaixas(trx: Trx, f: { tipo?: TipoLanc; de: string; ate: string }): Promise<BaixaInfo[]> {
   let q = trx
     .selectFrom('parcelaBaixas as b')
     .innerJoin('lancamentoParcelas as p', 'p.id', 'b.parcelaId')
@@ -338,7 +338,7 @@ async function carregarOcorrencias(trx: Trx, f: { tipo?: TipoLanc; de: string; a
 }
 
 /** Fatos (tipo, categoria, centro, data, valor) na data escolhida: competência, vencimento ou pagamento */
-async function carregarFatos(trx: Trx, base: 'competencia' | 'vencimento' | 'pagamento', f: { tipo?: TipoLanc; de: string; ate: string }) {
+export async function carregarFatos(trx: Trx, base: 'competencia' | 'vencimento' | 'pagamento', f: { tipo?: TipoLanc; de: string; ate: string }) {
   type Fato = { tipo: TipoLanc; categoriaId: string | null; centroId: string | null; data: string; valor: number };
   const fatos: Fato[] = [];
   const abrir = (l: BaseLanc & { tipo: TipoLanc }, data: string, valor: number, rateios: Map<string, Rateio[]>) => {

@@ -47,6 +47,7 @@ import { servicosRotas } from './modulos/erp/servicos/rotas.js';
 import { favoritosRotas } from './modulos/erp/favoritos/rotas.js';
 import { comprasRotas } from './modulos/erp/compras/rotas.js';
 import { relatoriosRotas } from './modulos/erp/relatorios/rotas.js';
+import { dashboardRotas } from './modulos/erp/dashboard/rotas.js';
 import { notificacoesRotas } from './modulos/erp/notificacoes.js';
 import { tabelasFiscaisRotas } from './modulos/plataforma/tabelasFiscais/rotas.js';
 import { beijaflorRotas } from './modulos/plataforma/beijaflor/rotas.js';
@@ -141,6 +142,7 @@ export function criarApp(opcoes: { rotasFiscais?: Router } = {}) {
   erp.use('/favoritos', favoritosRotas);
   erp.use('/compras', comprasRotas);
   erp.use('/relatorios', relatoriosRotas);
+  erp.use('/dashboard', dashboardRotas);
   erp.use('/notificacoes', notificacoesRotas);
   erp.use('/financeiro', financeiroRotas);
   erp.use('/arquivos', arquivosRotas);
